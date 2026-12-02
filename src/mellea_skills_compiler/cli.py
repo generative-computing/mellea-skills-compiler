@@ -59,7 +59,7 @@ def compile(
         typer.Option(
             "--model",
             "-m",
-            help="Model for compiling a skill. Default to Sonnet for the claude backend; the pi backend uses its configured default model.",
+            help="Model for compiling a skill. Default to Sonnet for the claude backend; the pi backend uses its configured default model; the bob backend ignores it and picks its own model.",
         ),
     ] = None,
     timeout: Annotated[

@@ -179,10 +179,10 @@ class PiBackend:
                 )
 
             pi_default_settings = _get_default_settings()
-            provider, model = _resolve_provider_and_model(
-                context.provider, context.model, pi_default_settings
+            # validate_environment already printed any provider-mismatch notice.
+            provider, model, provider_label = resolve_provider(
+                context.provider, context.model, pi_default_settings, notify=False
             )
-            provider_label = resolve_provider(provider, pi_default_settings)
             model_label = model or pi_default_settings.get("defaultModel", "default")
             console.print(
                 f"\n[green]{'Repairing' if effective_repair_mode else 'Compiling'} using {self.name()}, "
@@ -376,19 +376,27 @@ class PiBackend:
             shutil.rmtree(prompts_dir, ignore_errors=True)
 
     def validate_environment(
-        self, provider: Optional[str] = None
+        self, provider: Optional[str] = None, model: Optional[str] = None
     ) -> tuple[bool, Optional[str]]:
         """Check if pi CLI and credentials are available.
 
+        Credentials are checked for the provider the compile will run on,
+        resolved by `resolve_provider` exactly as `compile` resolves it. Fails
+        when no provider can be resolved.
+
         Args:
-            provider: Provider to check credentials for (e.g. "anthropic",
-                "ollama"). When not supplied, resolved by `resolve_provider`:
-                pi's ``defaultProvider`` setting, else "anthropic".
+            provider: The ``--provider`` the user passed, if any.
+            model: The ``--model`` the user passed, if any. Needed because
+                ``--provider`` without ``--model`` can switch the compile to
+                pi's default provider.
 
         Returns:
             A tuple of (is_valid, error_message).
         """
-        effective_provider = resolve_provider(provider)
+        try:
+            _, _, effective_provider = resolve_provider(provider, model)
+        except ValueError as e:
+            return False, str(e)
 
         pi_executable = shutil.which("pi")
         if pi_executable is None:
@@ -613,25 +621,45 @@ def _unlock_protected_paths(locked: Dict[Path, Optional[int]]) -> None:
                 path.unlink()
 
 
-def resolve_provider(provider: Optional[str], settings: Optional[dict] = None) -> str:
-    """Resolve the provider once, for the credentials check, banner and compile.
+def resolve_provider(
+    provider: Optional[str],
+    model: Optional[str] = None,
+    settings: Optional[dict] = None,
+    *,
+    notify: bool = True,
+) -> tuple[Optional[str], Optional[str], str]:
+    """Resolve what pi runs on, the same way for the credentials check, banner and compile.
 
     Args:
         provider: The ``--provider`` the user passed, if any.
+        model: The ``--model`` the user passed, if any.
         settings: pi's settings; read via `_get_default_settings` if omitted.
+        notify: Print the notice when ``--provider`` is swapped for the default.
 
     Returns:
-        ``provider``, else pi's ``defaultProvider``, else "anthropic".
+        The provider and model to pass to pi (see `_resolve_provider_and_model`),
+        and the provider pi will run on: the provider passed to pi, else pi's
+        ``defaultProvider``.
+
+    Raises:
+        ValueError: If neither is set. Pi would then pick the first provider
+            with credentials, which can't be known up front, so the credentials
+            check couldn't be trusted to match the compile.
     """
-    if provider:
-        return provider
     if settings is None:
         settings = _get_default_settings()
-    return settings.get("defaultProvider") or "anthropic"
+    provider, model = _resolve_provider_and_model(provider, model, settings, notify=notify)
+    effective_provider = provider or settings.get("defaultProvider")
+    if not effective_provider:
+        raise ValueError(
+            "No provider for the pi backend: pass --provider (with --model), or set "
+            f"defaultProvider and defaultModel in {_agent_dir() / 'settings.json'}."
+        )
+    return provider, model, effective_provider
 
 
 def _resolve_provider_and_model(
-    provider: Optional[str], model: Optional[str], settings: dict
+    provider: Optional[str], model: Optional[str], settings: dict, notify: bool = True
 ) -> tuple[Optional[str], Optional[str]]:
     """Fill in ``--model`` when only ``--provider`` was given.
 
@@ -643,6 +671,7 @@ def _resolve_provider_and_model(
         provider: The ``--provider`` the user passed, if any.
         model: The ``--model`` the user passed, if any.
         settings: pi's settings, from `_get_default_settings`.
+        notify: Print a notice when ``provider`` is swapped for the default.
 
     Returns:
         The provider and model to pass to pi. Unchanged unless ``provider`` is
@@ -652,7 +681,7 @@ def _resolve_provider_and_model(
     default_model = settings.get("defaultModel")
     if not provider or model or not default_provider or not default_model:
         return provider, model
-    if provider != default_provider:
+    if notify and provider != default_provider:
         console.print(
             f"\n[yellow]--provider {provider} doesn't match your default provider "
             f"{default_provider}, so using your default. If you need to use what you "
@@ -705,9 +734,21 @@ def _get_default_settings() -> dict:
     Returns:
         The parsed settings (e.g. ``defaultProvider``, ``defaultModel``), or an
         empty dict if the file does not exist.
+
+    Raises:
+        ValueError: If the file can't be read or isn't a JSON object.
     """
     settings_path = _agent_dir() / "settings.json"
     if not settings_path.is_file():
         return {}
-    with open(settings_path) as f:
-        return json.load(f)
+    try:
+        with open(settings_path) as f:
+            settings = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"Couldn't read pi settings at {settings_path}: {e}") from e
+    if not isinstance(settings, dict):
+        raise ValueError(
+            f"pi settings at {settings_path} must be a JSON object, "
+            f"got {type(settings).__name__}"
+        )
+    return settings
