@@ -1313,6 +1313,48 @@ class TestRawLlmJsonParse:
             pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
             assert lint_raw_llm_json_parse(pkg).verdict == "pass"
 
+    def test_fails_direct_load_through_inline_instruct_helper_arg(self):
+        pipeline = (
+            "import json\n"
+            "def h(raw: str):\n"
+            "    return json.loads(raw)\n"
+            "def f(m):\n"
+            "    return h(m.instruct('x').value)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
+            result = lint_raw_llm_json_parse(pkg)
+            assert result.verdict == "fail"
+            assert "raw LLM output" in result.failures[0].message
+
+    def test_fails_direct_load_through_inline_instruct_helper_kwarg(self):
+        pipeline = (
+            "import json\n"
+            "def h(raw: str):\n"
+            "    return json.loads(raw)\n"
+            "def f(m_fix):\n"
+            "    return h(raw=m_fix.instruct('x').value)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
+            result = lint_raw_llm_json_parse(pkg)
+            assert result.verdict == "fail"
+            assert "raw LLM output" in result.failures[0].message
+
+    def test_passes_inline_parse_llm_json_helper_arg(self):
+        pipeline = (
+            "import json\n"
+            "def _parse_llm_json(raw: str):\n"
+            "    return json.loads(raw)\n"
+            "def consume(data):\n"
+            "    return json.loads(data) if isinstance(data, str) else data\n"
+            "def f(m):\n"
+            "    return consume(_parse_llm_json(m.instruct('x').value))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
+            assert lint_raw_llm_json_parse(pkg).verdict == "pass"
+
     def test_passes_json_loaded_from_local_file(self):
         pipeline = (
             "import json\n"
