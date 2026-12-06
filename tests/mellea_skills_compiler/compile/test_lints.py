@@ -1355,6 +1355,22 @@ class TestRawLlmJsonParse:
             pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
             assert lint_raw_llm_json_parse(pkg).verdict == "pass"
 
+    def test_passes_for_loop_over_parsed_llm_json(self):
+        pipeline = (
+            "import json\n"
+            "def _parse_llm_json(raw: str):\n"
+            "    return json.loads(raw)\n"
+            "def f(m):\n"
+            "    r = m.instruct('x').value\n"
+            "    out = []\n"
+            "    for item in _parse_llm_json(r):\n"
+            "        out.append(json.loads(item) if isinstance(item, str) else item)\n"
+            "    return out\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), {"pipeline.py": pipeline})
+            assert lint_raw_llm_json_parse(pkg).verdict == "pass"
+
     def test_passes_json_loaded_from_local_file(self):
         pipeline = (
             "import json\n"
