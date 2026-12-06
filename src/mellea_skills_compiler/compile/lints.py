@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Set, Tuple
 
+from packaging.version import Version
+
 
 _BUNDLED_DIRS = ("scripts", "references", "assets")
 
@@ -2777,17 +2779,93 @@ def lint_pyproject_package_discovery(package_dir: Path) -> LintResult:
 # ─── Lint: melleafy-manifest ───
 
 
+def _validate_manifest_version(raw_mv: Any) -> Optional[str]:
+    """Return an error message if ``manifest_version`` is not a valid semver string, else None."""
+    if not isinstance(raw_mv, str) or not raw_mv.strip():
+        return f"manifest_version {raw_mv!r} is not a valid semver string"
+    stripped = raw_mv.strip()
+    mv = stripped if stripped.count(".") >= 2 else stripped + ".0"
+    try:
+        Version(mv)
+    except Exception:
+        return f"manifest_version '{raw_mv}' is not a valid semver string"
+    return None
+
+
+def _parse_entry_signature_ast(sig_str: Any) -> Tuple[Optional[ast.FunctionDef], Optional[str]]:
+    """Parse ``entry_signature`` using Python's ``ast`` module.
+
+    Returns ``(fn_def, None)`` when valid, or ``(None, error_message)`` otherwise.
+    """
+    if not isinstance(sig_str, str) or not sig_str.strip():
+        return None, "manifest missing 'entry_signature'"
+    try:
+        (fn,) = ast.parse(f"def {sig_str.strip()}: ...").body
+    except (SyntaxError, ValueError) as exc:
+        return (
+            None,
+            f"'entry_signature' {sig_str!r} is malformed: {getattr(exc, 'msg', exc)}",
+        )
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or len(fn.body) != 1
+        or not isinstance(fn.body[0], ast.Expr)
+        or not isinstance(fn.body[0].value, ast.Constant)
+        or fn.body[0].value.value is not Ellipsis
+    ):
+        return None, f"'entry_signature' {sig_str!r} is malformed"
+    a = fn.args
+    if a.posonlyargs or a.vararg or a.kwonlyargs or a.kwarg:
+        return (
+            None,
+            f"'entry_signature' {sig_str!r} may only use plain positional parameters",
+        )
+    names = [p.arg for p in a.args]
+    if len(names) != len(set(names)):
+        return None, f"'entry_signature' {sig_str!r} has duplicate parameters"
+    return fn, None
+
+
+def _validate_entry_signature_str(sig_str: Any) -> Optional[str]:
+    """Return an error message if ``entry_signature`` is not a valid signature, else None."""
+    _, err = _parse_entry_signature_ast(sig_str)
+    return err
+
+
 def _check_entry_signature_against_pipeline(
-    package_dir: Path, sig: Any
+    package_dir: Path, sig_fn: ast.FunctionDef
 ) -> List[LintFailure]:
-    """Verify parsed entry_signature matches pipeline.py when present and parseable."""
+    """Verify parsed entry_signature matches pipeline.py."""
+    rule_ref = "melleafy.schema.json"
     pipeline_path = package_dir / "pipeline.py"
     if not pipeline_path.is_file():
-        return []
+        return [
+            LintFailure(
+                file="pipeline.py",
+                line=None,
+                column=None,
+                message=(
+                    "pipeline.py not found in package directory; cannot verify "
+                    "'entry_signature' from melleafy.json."
+                ),
+                rule_ref=rule_ref,
+            )
+        ]
     try:
         tree = ast.parse(pipeline_path.read_text(), filename=str(pipeline_path))
-    except (OSError, UnicodeDecodeError, SyntaxError):
-        return []
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        return [
+            LintFailure(
+                file="pipeline.py",
+                line=getattr(exc, "lineno", None),
+                column=getattr(exc, "offset", None),
+                message=(
+                    "pipeline.py could not be parsed to verify 'entry_signature' "
+                    f"from melleafy.json: {exc}"
+                ),
+                rule_ref=rule_ref,
+            )
+        ]
 
     func_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     bound_names: set[str] = set()
@@ -2815,8 +2893,7 @@ def _check_entry_signature_against_pipeline(
                 bound_names.add(tname)
                 func_defs.pop(tname, None)
 
-    fn_name = sig.function_name
-    rule_ref = "melleafy.schema.json (exporter.py:stage2_load)"
+    fn_name = sig_fn.name
     if not has_star_import and fn_name not in bound_names:
         return [
             LintFailure(
@@ -2825,8 +2902,9 @@ def _check_entry_signature_against_pipeline(
                 column=None,
                 message=(
                     f"melleafy.json 'entry_signature' names function {fn_name!r}, "
-                    "which is not defined in pipeline.py; exported targets will "
-                    f"fail with ImportError on 'from {package_dir.name}.pipeline import {fn_name}'."
+                    "which is not defined in pipeline.py; any command that imports the "
+                    "entry point (e.g. 'mellea-skills export') will fail with ImportError on "
+                    f"'from {package_dir.name}.pipeline import {fn_name}'."
                 ),
                 rule_ref=rule_ref,
             )
@@ -2846,10 +2924,17 @@ def _check_entry_signature_against_pipeline(
             required.append(kw_arg.arg)
     has_varkw = fn_node.args.kwarg is not None
 
+    sig_args = sig_fn.args.args
+    n_sig_required = len(sig_args) - len(sig_fn.args.defaults)
+    sig_params = [
+        {"name": arg.arg, "required": idx < n_sig_required}
+        for idx, arg in enumerate(sig_args)
+    ]
+
     failures: List[LintFailure] = []
-    sig_params_by_name = {p["name"]: p for p in sig.params}
+    sig_params_by_name = {p["name"]: p for p in sig_params}
     if not has_varkw:
-        unknown = [p["name"] for p in sig.params if p["name"] not in declared]
+        unknown = [p["name"] for p in sig_params if p["name"] not in declared]
         if unknown:
             failures.append(
                 LintFailure(
@@ -2903,20 +2988,13 @@ def _check_entry_signature_against_pipeline(
 
 
 def lint_melleafy_manifest(package_dir: Path) -> LintResult:
-    """``<package>/melleafy.json`` must contain export-valid manifest fields.
+    """``<package>/melleafy.json`` must contain valid manifest fields.
 
     Validates ``manifest_version``, ``package_name``, and ``entry_signature``
-    against the exact contract consumed by ``export/exporter.py`` (and
-    verifies ``entry_signature`` agrees with ``pipeline.py`` when present) so
-    compile fails loudly instead of passing and failing later at ``export``.
+    against ``melleafy.schema.json`` and verifies ``entry_signature`` agrees
+    with ``pipeline.py``.
     """
-    from mellea_skills_compiler.export.exporter import (
-        MIN_MANIFEST_VERSION,
-        _parse_entry_signature,
-        _validate_entry_signature_str,
-        _validate_manifest_version,
-    )
-
+    rule_ref = "melleafy.schema.json"
     result = LintResult(lint_id="melleafy-manifest", verdict="pass")
     manifest_path = package_dir / "melleafy.json"
     if not manifest_path.is_file():
@@ -2927,11 +3005,11 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                 line=None,
                 column=None,
                 message=(
-                    "melleafy.json not found in package directory. "
-                    "'mellea-skills export' requires <package_name>/melleafy.json "
-                    "with 'manifest_version', 'package_name', and 'entry_signature'."
+                    "melleafy.json not found in package directory. Every compiled package "
+                    "must include <package_name>/melleafy.json with 'manifest_version', "
+                    "'package_name', and 'entry_signature' (required by 'mellea-skills export')."
                 ),
-                rule_ref="melleafy.schema.json (exporter.py:stage1_validate)",
+                rule_ref=rule_ref,
             )
         )
         return result
@@ -2947,7 +3025,7 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                 line=None,
                 column=None,
                 message=f"melleafy.json could not be parsed as valid JSON: {exc}",
-                rule_ref="melleafy.schema.json (exporter.py:stage1_validate)",
+                rule_ref=rule_ref,
             )
         )
         return result
@@ -2960,13 +3038,13 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                 line=None,
                 column=None,
                 message=f"melleafy.json must be a JSON object, got {type(manifest).__name__}.",
-                rule_ref="melleafy.schema.json (exporter.py:stage1_validate)",
+                rule_ref=rule_ref,
             )
         )
         return result
 
     raw_mv = manifest.get("manifest_version")
-    if not isinstance(raw_mv, str) or isinstance(raw_mv, bool) or not raw_mv.strip():
+    if not isinstance(raw_mv, str) or not raw_mv.strip():
         result.failures.append(
             LintFailure(
                 file="melleafy.json",
@@ -2974,9 +3052,9 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                 column=None,
                 message=(
                     "melleafy.json missing required 'manifest_version' string "
-                    f"(expected semver >= {MIN_MANIFEST_VERSION}, e.g. '1.1.0')."
+                    "(expected valid semver, e.g. '1.1.0')."
                 ),
-                rule_ref="melleafy.schema.json (exporter.py:stage1_validate)",
+                rule_ref=rule_ref,
             )
         )
     else:
@@ -2988,7 +3066,7 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                     line=None,
                     column=None,
                     message=f"melleafy.json {mv_err}.",
-                    rule_ref="melleafy.schema.json (exporter.py:stage1_validate)",
+                    rule_ref=rule_ref,
                 )
             )
 
@@ -3003,7 +3081,7 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                     "melleafy.json missing required 'package_name' string "
                     f"(expected {package_dir.name!r})."
                 ),
-                rule_ref="melleafy.schema.json (exporter.py:stage2_load)",
+                rule_ref=rule_ref,
             )
         )
     elif not pkg_name.isidentifier():
@@ -3016,7 +3094,7 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                     f"melleafy.json 'package_name' {pkg_name!r} is not a valid "
                     f"Python identifier (expected {package_dir.name!r})."
                 ),
-                rule_ref="melleafy.schema.json (exporter.py:stage2_load)",
+                rule_ref=rule_ref,
             )
         )
     elif pkg_name != package_dir.name:
@@ -3027,29 +3105,28 @@ def lint_melleafy_manifest(package_dir: Path) -> LintResult:
                 column=None,
                 message=(
                     f"melleafy.json 'package_name' {pkg_name!r} does not match "
-                    f"package directory name {package_dir.name!r}; export requires "
-                    "them to match."
+                    f"package directory name {package_dir.name!r}; the two must "
+                    "match so the package can be imported by name."
                 ),
-                rule_ref="melleafy.schema.json (exporter.py:stage2_load)",
+                rule_ref=rule_ref,
             )
         )
 
     sig_str = manifest.get("entry_signature")
-    sig_err = _validate_entry_signature_str(sig_str)
-    if sig_err:
+    sig_fn, sig_err = _parse_entry_signature_ast(sig_str)
+    if sig_err or sig_fn is None:
         result.failures.append(
             LintFailure(
                 file="melleafy.json",
                 line=None,
                 column=None,
                 message=f"melleafy.json {sig_err}.",
-                rule_ref="melleafy.schema.json (exporter.py:stage2_load)",
+                rule_ref=rule_ref,
             )
         )
     else:
-        parsed_sig = _parse_entry_signature(sig_str)
         result.failures.extend(
-            _check_entry_signature_against_pipeline(package_dir, parsed_sig)
+            _check_entry_signature_against_pipeline(package_dir, sig_fn)
         )
 
     if result.failures:
@@ -3064,7 +3141,6 @@ ALL_LINTS: Tuple[Callable[[Path], LintResult], ...] = (
     lint_fixtures_loader_contract,
     lint_fixture_data_files_exist,
     lint_pyproject_package_discovery,
-    lint_melleafy_manifest,
     lint_bundled_asset_path_resolution,
     lint_runtime_defaults_bound,
     lint_session_method_arity,
@@ -3078,6 +3154,7 @@ ALL_LINTS: Tuple[Callable[[Path], LintResult], ...] = (
     lint_stdlib_arg_types,
     lint_prefix_persona,
     lint_parseable,
+    lint_melleafy_manifest,
     lint_import_soundness,
     lint_import_side_effects,
 )

@@ -49,6 +49,22 @@ def test_stage1_validate_rejects_non_string_manifest_version(tmp_path, capsys):
     assert "manifest_version" in capsys.readouterr().err
 
 
+def test_stage1_validate_rejects_manifest_version_below_min(tmp_path, capsys):
+    pkg = _write_pkg(
+        tmp_path,
+        {
+            "manifest_version": "0.9.0",
+            "package_name": "demo_mellea",
+            "entry_signature": "run_pipeline() -> str",
+        },
+    )
+    inv = Invocation(package_path=pkg, target="pi", out_path=tmp_path / "out")
+    with pytest.raises(SystemExit) as exc:
+        stage1_validate(inv)
+    assert exc.value.code == 2
+    assert "required" in capsys.readouterr().err
+
+
 def test_stage2_load_rejects_malformed_entry_signature(tmp_path, capsys):
     pkg = _write_pkg(
         tmp_path,

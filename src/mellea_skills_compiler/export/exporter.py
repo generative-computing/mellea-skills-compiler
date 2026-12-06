@@ -20,114 +20,13 @@ MIN_MANIFEST_VERSION = Version("1.0.0")
 
 SUPPORTED_TARGETS = {"langgraph", "claude-code", "mcp", "pi"}
 
-_BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
-_CLOSING_BRACKETS = {")", "]", "}"}
-
-
-def _advance_expr_state(
-    ch: str, quote: Optional[str], escaped: bool, stack: list[str]
-) -> Optional[tuple[Optional[str], bool]]:
-    """Advance quote/escape/bracket state by one char; return None on mismatch."""
-    if quote is not None:
-        if escaped:
-            return quote, False
-        if ch == "\\":
-            return quote, True
-        if ch == quote:
-            return None, False
-        return quote, False
-    if ch in ("'", '"'):
-        return ch, False
-    if ch in _BRACKET_PAIRS:
-        stack.append(_BRACKET_PAIRS[ch])
-        return None, False
-    if ch in _CLOSING_BRACKETS:
-        if not stack or ch != stack[-1]:
-            return None
-        stack.pop()
-        return None, False
-    return None, False
-
-
-def _is_balanced_expr(text: str) -> bool:
-    """Return True iff all quotes and brackets in ``text`` are balanced."""
-    quote: Optional[str] = None
-    escaped = False
-    stack: list[str] = []
-    for ch in text:
-        nxt = _advance_expr_state(ch, quote, escaped, stack)
-        if nxt is None:
-            return False
-        quote, escaped = nxt
-    return quote is None and not stack
-
-
-def _split_signature_header(
-    sig_str: str,
-) -> Optional[tuple[str, str, Optional[str], bool]]:
-    """Split ``name(params) -> ret`` with quote- and bracket-aware matching.
-
-    Returns ``(func_name, params_str, return_type_or_empty, has_arrow)`` or
-    ``None`` when the overall header shape is malformed or unbalanced.
-    """
-    s = sig_str.strip()
-    open_idx = s.find("(")
-    if open_idx <= 0:
-        return None
-    func_name = s[:open_idx].strip()
-    if not func_name.isidentifier():
-        return None
-
-    quote: Optional[str] = None
-    escaped = False
-    stack: list[str] = []
-    close_idx: Optional[int] = None
-    for idx in range(open_idx, len(s)):
-        nxt = _advance_expr_state(s[idx], quote, escaped, stack)
-        if nxt is None:
-            return None
-        quote, escaped = nxt
-        if quote is None and not stack:
-            close_idx = idx
-            break
-
-    if close_idx is None or quote is not None or stack:
-        return None
-
-    params_str = s[open_idx + 1 : close_idx]
-    rest = s[close_idx + 1 :].strip()
-    if not rest:
-        return func_name, params_str, None, False
-    if rest.startswith("->"):
-        return func_name, params_str, rest[2:].strip(), True
-    return None
-
-
-def _split_top_level(text: str, sep: str) -> tuple[str, Optional[str]]:
-    """Split ``text`` on the first top-level ``sep`` outside brackets and quotes."""
-    quote: Optional[str] = None
-    escaped = False
-    stack: list[str] = []
-    for idx, ch in enumerate(text):
-        if quote is None and not stack and ch == sep:
-            if sep == "=":
-                prev_ch = text[idx - 1] if idx > 0 else ""
-                next_ch = text[idx + 1] if idx + 1 < len(text) else ""
-                if prev_ch in ("=", "!", "<", ">") or next_ch == "=":
-                    continue
-            return text[:idx], text[idx + 1 :]
-        nxt = _advance_expr_state(ch, quote, escaped, stack)
-        if nxt is not None:
-            quote, escaped = nxt
-    return text, None
-
-
-def _validate_manifest_version(raw_mv: Any) -> Optional[str]:
+def _validate_export_manifest_version(raw_mv: Any) -> Optional[str]:
     """Validate raw manifest_version string against MIN_MANIFEST_VERSION.
 
-    Returns an error message string if invalid, or None when valid.
+    Returns an error message string if invalid or below MIN_MANIFEST_VERSION,
+    or None when valid for export.
     """
-    if not isinstance(raw_mv, str) or isinstance(raw_mv, bool) or not raw_mv.strip():
+    if not isinstance(raw_mv, str) or not raw_mv.strip():
         return f"manifest_version {raw_mv!r} is not a valid semver string"
     stripped = raw_mv.strip()
     mv = stripped if stripped.count(".") >= 2 else stripped + ".0"
@@ -140,69 +39,58 @@ def _validate_manifest_version(raw_mv: Any) -> Optional[str]:
     return None
 
 
+def _parse_entry_signature_ast(
+    sig_str: Any,
+) -> tuple[Optional[str], Optional[ast.FunctionDef], Optional[str]]:
+    """Parse ``entry_signature`` with Python's ``ast`` module.
+
+    Returns ``(source_text, fn_def, None)`` when valid, or
+    ``(None, None, error_message)`` otherwise.
+    """
+    if not isinstance(sig_str, str) or not sig_str.strip():
+        return None, None, "manifest missing 'entry_signature'"
+    src = f"def {sig_str.strip()}: ..."
+    try:
+        (fn,) = ast.parse(src).body
+    except (SyntaxError, ValueError) as exc:
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} is malformed: "
+            f"{getattr(exc, 'msg', exc)}",
+        )
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or len(fn.body) != 1
+        or not isinstance(fn.body[0], ast.Expr)
+        or not isinstance(fn.body[0].value, ast.Constant)
+        or fn.body[0].value.value is not Ellipsis
+    ):
+        return None, None, f"manifest 'entry_signature' {sig_str!r} is malformed"
+    a = fn.args
+    if a.posonlyargs or a.vararg or a.kwonlyargs or a.kwarg:
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} may only use plain positional parameters",
+        )
+    names = [p.arg for p in a.args]
+    if len(names) != len(set(names)):
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} has duplicate parameters",
+        )
+    return src, fn, None
+
+
 def _validate_entry_signature_str(sig_str: Any) -> Optional[str]:
     """Validate that an entry_signature string is well-formed for export.
 
     Returns an error message string if invalid, or None when valid.
     """
-    if not isinstance(sig_str, str) or not sig_str.strip():
-        return "manifest missing 'entry_signature'"
-    header = _split_signature_header(sig_str)
-    if header is None:
-        return (
-            f"manifest 'entry_signature' {sig_str!r} is malformed "
-            "(expected '<func>(<params>) -> <ReturnType>')"
-        )
-    _, params_str, ret_str, has_arrow = header
-    if has_arrow:
-        if not ret_str:
-            return (
-                f"manifest 'entry_signature' {sig_str!r} has an empty return type after '->'"
-            )
-        if not _is_balanced_expr(ret_str):
-            return (
-                f"manifest 'entry_signature' {sig_str!r} has a malformed return type"
-            )
-
-    if params_str.strip():
-        raw_parts = _split_params(params_str)
-        for idx, raw_part in enumerate(raw_parts):
-            part = raw_part.strip()
-            if not part:
-                # Allow a single trailing comma (e.g. `f(a: str,)`), reject leading/double commas.
-                if idx == len(raw_parts) - 1 and idx > 0:
-                    continue
-                return (
-                    f"manifest 'entry_signature' {sig_str!r} contains an empty parameter"
-                )
-            if not _is_balanced_expr(part):
-                return (
-                    f"manifest 'entry_signature' {sig_str!r} has unbalanced parameter "
-                    f"syntax in {part!r}"
-                )
-            _, default_part = _split_top_level(part, "=")
-            if default_part is not None and not default_part.strip():
-                return (
-                    f"manifest 'entry_signature' {sig_str!r} has an empty default value "
-                    f"in {part!r}"
-                )
-
-    sig = _parse_entry_signature(sig_str)
-    seen: set[str] = set()
-    for p in sig.params:
-        pname = p["name"]
-        if not pname.isidentifier():
-            return (
-                f"manifest 'entry_signature' contains invalid parameter name "
-                f"{pname!r} in {sig_str!r}"
-            )
-        if pname in seen:
-            return (
-                f"manifest 'entry_signature' contains duplicate parameter "
-                f"{pname!r} in {sig_str!r}"
-            )
-        seen.add(pname)
-    return None
+    _, _, err = _parse_entry_signature_ast(sig_str)
+    return err
 
 
 # ---------------------------------------------------------------------------
@@ -303,7 +191,7 @@ def stage1_validate(inv: Invocation) -> dict:
     # Accept manifest_version (preferred) or format_version (emitted by melleafy v4.3.x).
     # Normalize 2-part versions like "1.0" → "1.0.0" before parsing.
     raw_mv = manifest.get("manifest_version") or manifest.get("format_version", "0.0.0")
-    mv_err = _validate_manifest_version(raw_mv)
+    mv_err = _validate_export_manifest_version(raw_mv)
     if mv_err:
         _halt(2, mv_err)
 
@@ -405,35 +293,15 @@ def stage2_load(inv: Invocation, manifest: dict) -> LoadedContext:
     )
 
 
-def _split_params(params_str: str) -> list[str]:
-    """Split a parameter string on commas, respecting brackets and quotes.
-
-    'a: str, b: Dict[str, int], c: tuple = ()' → ['a: str', 'b: Dict[str, int]', 'c: tuple = ()']
-    A plain split(",") breaks on commas inside brackets or quoted defaults.
-    """
-    parts: list[str] = []
-    quote: Optional[str] = None
-    escaped = False
-    stack: list[str] = []
-    current: list[str] = []
-    for ch in params_str:
-        if quote is None and not stack and ch == ",":
-            parts.append("".join(current))
-            current = []
-            continue
-        nxt = _advance_expr_state(ch, quote, escaped, stack)
-        if nxt is not None:
-            quote, escaped = nxt
-        current.append(ch)
-    if current or parts:
-        parts.append("".join(current))
-    return parts
+def _ast_source(src: str, node: ast.AST) -> str:
+    """Return the exact source segment for ``node`` with ``ast.unparse`` fallback."""
+    return ast.get_source_segment(src, node) or ast.unparse(node)
 
 
 def _parse_entry_signature(sig_str: str) -> ParsedSignature:
     """Parse 'run_pipeline(a: str, b: int = 0) -> ReturnType' into ParsedSignature."""
-    header = _split_signature_header(sig_str)
-    if header is None:
+    src, fn, err = _parse_entry_signature_ast(sig_str)
+    if err is not None or fn is None or src is None:
         return ParsedSignature(
             function_name="run_pipeline",
             params=[],
@@ -441,34 +309,24 @@ def _parse_entry_signature(sig_str: str) -> ParsedSignature:
             pattern="no_args",
         )
 
-    func_name, params_raw, ret_str, _ = header
-    params_str = params_raw.strip()
-    return_type = ret_str or "Any"
+    func_name = fn.name
+    return_type = _ast_source(src, fn.returns).strip() if fn.returns is not None else "Any"
 
+    args = fn.args.args
+    n_required = len(args) - len(fn.args.defaults)
     params = []
-    if params_str:
-        for part in _split_params(params_str):
-            part = part.strip()
-            if not part:
-                continue
-            name_type_raw, default_raw = _split_top_level(part, "=")
-            has_default = default_raw is not None
-            name_type = name_type_raw.strip()
-            pname_raw, ptype_raw = _split_top_level(name_type, ":")
-            if ptype_raw is not None:
-                name = pname_raw.strip()
-                ptype = ptype_raw.strip() or "Any"
-            else:
-                name = name_type
-                ptype = "Any"
-            params.append(
-                {
-                    "name": name,
-                    "type": ptype,
-                    "required": not has_default,
-                    "default": default_raw.strip() if default_raw is not None else None,
-                }
-            )
+    for idx, arg in enumerate(args):
+        has_default = idx >= n_required
+        default_node = fn.args.defaults[idx - n_required] if has_default else None
+        ptype = _ast_source(src, arg.annotation).strip() if arg.annotation is not None else "Any"
+        params.append(
+            {
+                "name": arg.arg,
+                "type": ptype,
+                "required": not has_default,
+                "default": _ast_source(src, default_node).strip() if default_node is not None else None,
+            }
+        )
 
     # Determine pattern (Rule 3d-1)
     required = [p for p in params if p["required"]]

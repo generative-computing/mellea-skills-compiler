@@ -2620,8 +2620,8 @@ class TestMelleafyManifest:
             assert res.verdict == "fail"
             assert any("manifest_version" in f.message for f in res.failures)
 
-    def test_fails_when_manifest_version_non_string_or_invalid_or_low(self):
-        for bad_mv in (1.1, True, "abc", "0.9.0"):
+    def test_fails_when_manifest_version_non_string_or_invalid(self):
+        for bad_mv in (1.1, True, "abc", ""):
             with tempfile.TemporaryDirectory() as tmp:
                 pkg = self._pkg(
                     tmp,
@@ -2634,6 +2634,19 @@ class TestMelleafyManifest:
                 res = lint_melleafy_manifest(pkg)
                 assert res.verdict == "fail", f"Expected fail for {bad_mv!r}"
                 assert any("manifest_version" in f.message for f in res.failures)
+
+    def test_passes_with_pre_1_0_semver_manifest_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = self._pkg(
+                tmp,
+                {
+                    "manifest_version": "0.9.0",
+                    "package_name": "demo_mellea",
+                    "entry_signature": "run_pipeline(query: str) -> str",
+                },
+            )
+            res = lint_melleafy_manifest(pkg)
+            assert res.verdict == "pass", [f.message for f in res.failures]
 
     def test_fails_when_package_name_missing_invalid_or_mismatched(self):
         for bad_pkg in (None, "", "bad-name", "123_mellea", "other_mellea"):
@@ -2658,6 +2671,10 @@ class TestMelleafyManifest:
             "123bad(query: str) -> str",
             "run_pipeline(a b: str) -> str",
             "run_pipeline(query: str, query: int) -> str",
+            "run_pipeline(*args: str) -> str",
+            "run_pipeline(a: str, *, b: int = 0) -> str",
+            "run_pipeline(a: str, /, b: int = 0) -> str",
+            "run_pipeline(**kwargs: str) -> str",
         ):
             with tempfile.TemporaryDirectory() as tmp:
                 manifest = {
@@ -2778,12 +2795,47 @@ class TestMelleafyManifest:
             assert res.verdict == "fail"
             assert "optional" in res.failures[0].message
 
+    def test_fails_when_pipeline_py_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = self._pkg(
+                tmp,
+                {
+                    "manifest_version": "1.1.0",
+                    "package_name": "demo_mellea",
+                    "entry_signature": "run_pipeline(query: str) -> str",
+                },
+                pipeline=None,
+            )
+            res = lint_melleafy_manifest(pkg)
+            assert res.verdict == "fail"
+            assert any("pipeline.py" in f.message for f in res.failures)
+
+    def test_fails_when_pipeline_py_unparseable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = self._pkg(
+                tmp,
+                {
+                    "manifest_version": "1.1.0",
+                    "package_name": "demo_mellea",
+                    "entry_signature": "run_pipeline(query: str) -> str",
+                },
+                pipeline="def run_pipeline(:\n",
+            )
+            res = lint_melleafy_manifest(pkg)
+            assert res.verdict == "fail"
+            assert any("pipeline.py" in f.message for f in res.failures)
+
+    def test_lint_melleafy_manifest_runs_after_lint_parseable_in_all_lints(self):
+        from mellea_skills_compiler.compile.lints import ALL_LINTS, lint_parseable
+
+        assert ALL_LINTS.index(lint_melleafy_manifest) > ALL_LINTS.index(lint_parseable)
+
     def test_collects_all_field_failures_in_single_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = self._pkg(
                 tmp,
                 {
-                    "manifest_version": "0.5.0",
+                    "manifest_version": "not-a-version",
                     "package_name": "wrong_mellea",
                     "entry_signature": "<populated in Step 6>",
                 },
