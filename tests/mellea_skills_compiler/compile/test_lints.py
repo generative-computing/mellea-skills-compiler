@@ -2268,6 +2268,25 @@ class TestImportSoundness:
             pkg = _make_package(Path(tmp), files)
             assert lint_import_soundness(pkg).verdict == "pass"
 
+    def test_plain_import_mellea_accepted(self):
+        """Plain `import mellea` (and `import mellea as m`) is valid even though
+        grounding indexes sub-modules only."""
+        files = {
+            "pipeline.py": (
+                "import mellea\n"
+                "import mellea as m\n"
+                "@mellea.generative\n"
+                "def slot(s: str) -> str:\n    return s\n"
+                "def run_pipeline(x: str) -> str:\n"
+                "    with mellea.start_session('ollama', 'granite4.1:3b') as sess:\n"
+                "        return slot(sess, x)\n"
+            ),
+            "intermediate/mellea_api_ref.json": _API_REF_WITH_MODULES,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), files)
+            assert lint_import_soundness(pkg).verdict == "pass"
+
     def test_non_mellea_imports_ignored(self):
         files = {
             "pipeline.py": (
