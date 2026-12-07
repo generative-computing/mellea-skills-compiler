@@ -10,7 +10,7 @@ metadata:
 
 **Version**: 4.4.0 (2026-11-18) | **Prereq**: Steps 3–6 complete | **Produces**: `intermediate/step_7_report.json`
 
-Step 7 is the workflow's final gate. Nineteen lints in three tiers. No LLM invocations. No mutation of the generated package. Outcome is binary overall — pass or halt.
+Step 7 is the workflow's final gate. Lints are organised in three tiers. No LLM invocations. No mutation of the generated package. Outcome is binary overall — pass or halt.
 
 Run as: `melleafy lint <package_path>` (standalone), or automatically at the end of `melleafy run`.
 
@@ -32,9 +32,9 @@ If this lint fails, Step 7 halts. Tier 2 and Tier 3 don't run. The failure repor
 
 ### Tier 2 — Structural lints (collect all, halt before Tier 3)
 
-**Run all 16 lints in parallel.** Each lint is independent and can be executed concurrently. Dispatch all 16 lint operations simultaneously in a single turn (not sequentially, one per turn). All tier-2 lints run to completion even if one fails; results are collected then the tier verdict is determined.
+**Run all Tier 2 lints in parallel.** Each lint is independent and can be executed concurrently. Dispatch all Tier 2 lint operations simultaneously in a single turn (not sequentially, one per turn). All tier-2 lints run to completion even if one fails; results are collected then the tier verdict is determined.
 
-Do not wait for one lint to finish before starting the next — issue all 16 lint checks at once using available parallelism.
+Do not wait for one lint to finish before starting the next — issue all Tier 2 lint checks at once using available parallelism.
 
 **`cross-reference`**: every `element_mapping.json` target symbol exists in the generated package; every external call in `pipeline.py` / `tools.py` has a corresponding `dependency_plan.json` entry. Sub-checks:
 
@@ -226,4 +226,4 @@ Detection of "backend unreachable" vs "fixture genuinely failed":
 - Authentication errors (401/403 from a remote API) → **skipped** with a more specific message: _"backend unreachable: authentication failed (check API key or env vars)"_
 - Any other exception (TypeError, ValueError, AssertionError, schema validation errors, `mellea` exceptions) → **failed**
 
-The `--run` mode is invoked automatically at the end of the `compile` command — a green compile output now means _the package compiled, passed all 16 static lints, and successfully executed at least one fixture_. The `compile` command exits 0 on a `skipped` verdict (matching the local-CI convention) so users without an LLM backend can still get a passing compile, but the skip warning is printed loudly.
+The `--run` mode is invoked automatically at the end of the `compile` command — a green compile output now means _the package compiled, passed all static lints, and successfully executed at least one fixture_. The `compile` command exits 0 on a `skipped` verdict (matching the local-CI convention) so users without an LLM backend can still get a passing compile, but the skip warning is printed loudly.
