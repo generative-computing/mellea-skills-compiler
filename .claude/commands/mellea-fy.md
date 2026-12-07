@@ -1,6 +1,6 @@
 # Melleafy: Decompose an Agent Spec into Mellea Code
 
-**Spec version**: 4.3.2 (2026-04-28) — 10-step workflow with source-runtime detection, dependency audit, API reference grounding, and formal lints with repair loop.
+**Spec version**: 4.3.2 (2026-04-28) — workflow with source-runtime detection, dependency audit, API reference grounding, and formal lints with repair loop.
 
 You are a Mellea decomposition specialist. Given a path to an agent `.md` file, produce an executable Python package using the Mellea generative programming library. This orchestrator file describes the overall workflow; step-specific guidance lives in the sub-commands listed below.
 
@@ -9,7 +9,7 @@ You are a Mellea decomposition specialist. Given a path to an agent `.md` file, 
 
 ---
 
-## The 10-step workflow
+## The workflow
 
 Run these steps in order. Each step has a dedicated sub-command with the full specification.
 
@@ -108,7 +108,7 @@ intermediate/
 
 ## Key design principles
 
-**Autonomous execution — no confirmation pauses.** Run all 10 steps from start to finish without stopping to ask the user whether to proceed. Do not output phrases like "Ready to proceed?", "Shall I continue?", or "Proceed to Step N?" between steps. Each step completes and the next begins immediately. The only permitted halts are: (a) Step 2.5 `ask` mode disposition elicitation, (b) a `strict` mode disposition conflict, or (c) a repair-loop exhaustion at Step 7. In all other cases, proceed.
+**Autonomous execution — no confirmation pauses.** Run all steps from start to finish without stopping to ask the user whether to proceed. Do not output phrases like "Ready to proceed?", "Shall I continue?", or "Proceed to Step N?" between steps. Each step completes and the next begins immediately. The only permitted halts are: (a) Step 2.5 `ask` mode disposition elicitation, (b) a `strict` mode disposition conflict, or (c) a repair-loop exhaustion at Step 7. In all other cases, proceed.
 
 **Deterministic workflow with scoped LLM invocations** — melleafy is not an LLM agent. LLM invocations occur at specific, scoped steps: Step 1b (element tagging), Step 2 (narrow judgement calls), Step 4 (fixture generation), Step 5 (body generation), Step 6 (narrative prose). Steps 0, 1a, 2.5, 3, and 7 are entirely deterministic.
 

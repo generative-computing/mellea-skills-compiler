@@ -4,11 +4,11 @@ Custom slash commands available to all team members working in this repo.
 
 ## Melleafy v4.3.2
 
-`/mellea-fy` is a 10-step workflow that converts an agent skill spec (`.md`) into a fully typed Mellea Python package. The main command orchestrates all steps; sub-commands can be run individually to resume or re-run a specific step.
+`/mellea-fy` is a workflow that converts an agent skill spec (`.md`) into a fully typed Mellea Python package. The main command orchestrates all steps; sub-commands can be run individually to resume or re-run a specific step.
 
 | Command                 | File                      | Step          | Description                                                                                                       |
 | ----------------------- | ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `/mellea-fy`            | `mellea-fy.md`            | All           | Orchestrator — runs the full 10-step workflow end to end                                                          |
+| `/mellea-fy`            | `mellea-fy.md`            | All           | Orchestrator — runs the full workflow end to end                                                          |
 | `/mellea-fy-classify`   | `mellea-fy-classify.md`   | Step 0        | Five-axis classification of the source spec (runtime, modality, archetype, tool disposition, C1–C9)               |
 | `/mellea-fy-inventory`  | `mellea-fy-inventory.md`  | Steps 1a + 1b | File inventory and element tagging — produces `inventory.json`                                                    |
 | `/mellea-fy-map`        | `mellea-fy-map.md`        | Step 2        | Element-to-primitive mapping — routes each tagged element to a Mellea primitive and target file                   |
