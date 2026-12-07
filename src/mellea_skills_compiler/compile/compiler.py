@@ -262,7 +262,7 @@ def compile(
     # Get the backend implementation and validate its environment
     backend_impl: CompilationBackend = global_registry.get_backend(identifier=backend)
     if backend == "pi":
-        is_valid, error_msg = backend_impl.validate_environment(provider=provider)
+        is_valid, error_msg = backend_impl.validate_environment(provider=provider, model=model)
     else:
         is_valid, error_msg = backend_impl.validate_environment()
     if not is_valid:

@@ -189,14 +189,17 @@ repository. The right choice depends on how you are accessing your model:
 
 | Situation | Provider setting | Notes |
 |-----------|-----------------|-------|
-| Direct Anthropic API key | `anthropic` (default) | Set `ANTHROPIC_API_KEY` |
+| Direct Anthropic API key | `anthropic` | Set `ANTHROPIC_API_KEY` |
 | LiteLLM proxy / AWS Bedrock gateway | a name you choose, e.g. `anthropic-proxy` | Define it with `baseUrl` + `apiKey` in `models.json` |
 | Ollama (local models) | `ollama` | Set `baseUrl` in `models.json` |
 
 Whichever provider you choose, make sure `defaultProvider` in `settings.json`, in the
 same agent folder (`~/.pi/agent/` or `$PI_CODING_AGENT_DIR`), names it, and that
 `defaultModel` is one of that provider's models. To compile with a different provider,
-pass both `--provider` and `--model`. For example, for a proxy provider named
+pass both `--provider` and `--model`. If you pass no `--provider` and `settings.json`
+has no `defaultProvider`, the compile stops before it starts: pi would otherwise pick
+the first provider it has credentials for, and the compiler couldn't check that
+provider's credentials in advance. For example, for a proxy provider named
 `anthropic-proxy`:
 
 ```json

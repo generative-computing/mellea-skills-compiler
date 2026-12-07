@@ -20,9 +20,19 @@ from mellea_skills_compiler.compile.backends.pi import (
     _lock_protected_paths,
     _render_prompt_templates,
     _resolve_provider_and_model,
+    resolve_provider,
     _unlock_protected_paths,
 )
 from mellea_skills_compiler.enums import PiMessageType
+
+
+@pytest.fixture(autouse=True)
+def _pi_settings(tmp_path_factory, monkeypatch):
+    """Point pi at a test settings.json, so the user's own ~/.pi is never read."""
+    agent_dir = tmp_path_factory.mktemp("pi_agent")
+    (agent_dir / "settings.json").write_text(json.dumps({"defaultProvider": "anthropic"}))
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent_dir))
+    return agent_dir
 
 
 @pytest.fixture
@@ -142,22 +152,38 @@ class TestValidateEnvironment:
         assert is_valid is False
         assert error is not None
 
+    @patch("mellea_skills_compiler.compile.backends.pi._get_default_settings", return_value={})
     @patch("mellea_skills_compiler.compile.backends.pi.shutil.which")
     @patch("mellea_skills_compiler.compile.backends.pi.subprocess.run")
-    def test_validate_environment_uses_default_provider(self, mock_run, mock_which, backend):
+    def test_validate_environment_without_any_provider_fails(
+        self, mock_run, mock_which, _settings, backend
+    ):
+        """No --provider and no defaultProvider: pi would pick one we can't predict."""
+        mock_which.return_value = "/usr/local/bin/pi"
+
+        is_valid, error = backend.validate_environment()
+
+        assert is_valid is False
+        assert "--provider" in error
+        assert "defaultProvider" in error
+        mock_run.assert_not_called()
+
+    @patch(
+        "mellea_skills_compiler.compile.backends.pi._get_default_settings",
+        return_value={"defaultProvider": "ollama"},
+    )
+    @patch("mellea_skills_compiler.compile.backends.pi.shutil.which")
+    @patch("mellea_skills_compiler.compile.backends.pi.subprocess.run")
+    def test_validate_environment_uses_pi_default_provider(self, mock_run, mock_which, _settings, backend):
         mock_which.return_value = "/usr/local/bin/pi"
         mock_run.return_value = Mock(
-            returncode=0,
-            stdout=json.dumps(
-                {"status": "ready", "provider": "anthropic", "authType": "api_key"}
-            ),
-            stderr="",
+            returncode=0, stdout=json.dumps({"status": "ready"}), stderr=""
         )
 
         backend.validate_environment()
 
         args = mock_run.call_args[0][0]
-        assert args == ["/usr/local/bin/pi", "auth", "check", "--provider", "anthropic", "--json"]
+        assert args[args.index("--provider") + 1] == "ollama"
 
     @patch("mellea_skills_compiler.compile.backends.pi.shutil.which")
     @patch("mellea_skills_compiler.compile.backends.pi.subprocess.run")
@@ -238,7 +264,7 @@ class TestCompileMethod:
         with (
             patch(
                 "mellea_skills_compiler.compile.backends.pi._get_default_settings",
-                return_value={},
+                return_value={"defaultProvider": "anthropic"},
             ),
             patch(
                 "mellea_skills_compiler.compile.backends.pi.CompileMetadata.record_backend"
@@ -958,6 +984,73 @@ def test_compile_passes_absolute_paths_to_pi(mock_popen, _record, backend, tmp_p
     assert f"{(tmp_path / '.claude/schemas').resolve()}/" in system_prompt
 
 
+class TestResolveProvider:
+    def test_explicit_provider_wins(self):
+        assert resolve_provider("ollama", None, {"defaultProvider": "google"}) == (
+            "ollama",
+            None,
+            "ollama",
+        )
+
+    def test_falls_back_to_pi_default_provider(self):
+        assert resolve_provider(None, None, {"defaultProvider": "google"}) == (
+            None,
+            None,
+            "google",
+        )
+
+    def test_no_provider_anywhere_raises(self):
+        with pytest.raises(ValueError, match="No provider for the pi backend"):
+            resolve_provider(None, None, {})
+
+    def test_provider_without_model_resolves_to_default(self):
+        """--provider X without --model runs on the default provider (#96)."""
+        settings = {"defaultProvider": "anthropic-proxy", "defaultModel": "claude-sonnet-4-6"}
+        assert resolve_provider("anthropic", None, settings) == (
+            "anthropic-proxy",
+            "claude-sonnet-4-6",
+            "anthropic-proxy",
+        )
+
+    def test_notify_false_suppresses_notice(self, capsys):
+        settings = {"defaultProvider": "anthropic-proxy", "defaultModel": "claude-sonnet-4-6"}
+        resolve_provider("anthropic", None, settings, notify=False)
+        assert "doesn't match" not in capsys.readouterr().out
+
+
+@patch(
+    "mellea_skills_compiler.compile.backends.pi._get_default_settings",
+    return_value={"defaultProvider": "anthropic-proxy", "defaultModel": "claude-sonnet-4-6"},
+)
+@patch("mellea_skills_compiler.compile.backends.pi.shutil.which", return_value="/usr/local/bin/pi")
+@patch("mellea_skills_compiler.compile.backends.pi.subprocess.run")
+def test_validate_environment_checks_provider_compile_will_use(
+    mock_run, _which, _settings, backend
+):
+    """--provider X without --model: the check covers the provider pi compiles on (#96)."""
+    mock_run.return_value = Mock(returncode=0, stdout=json.dumps({"status": "ready"}), stderr="")
+
+    backend.validate_environment(provider="anthropic", model=None)
+
+    args = mock_run.call_args[0][0]
+    assert args[args.index("--provider") + 1] == "anthropic-proxy"
+
+
+@patch("mellea_skills_compiler.compile.backends.pi.shutil.which", return_value="/usr/local/bin/pi")
+@patch("mellea_skills_compiler.compile.backends.pi.subprocess.run")
+def test_validate_environment_keeps_provider_with_model(mock_run, _which, backend, tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"defaultProvider": "anthropic-proxy", "defaultModel": "claude-sonnet-4-6"})
+    )
+    mock_run.return_value = Mock(returncode=0, stdout=json.dumps({"status": "ready"}), stderr="")
+
+    backend.validate_environment(provider="ollama", model="llama3")
+
+    args = mock_run.call_args[0][0]
+    assert args[args.index("--provider") + 1] == "ollama"
+
+
 class TestGetDefaultSettings:
     def test_uses_pi_coding_agent_dir_when_set(self, tmp_path, monkeypatch):
         alt = tmp_path / "alt"
@@ -981,6 +1074,28 @@ class TestGetDefaultSettings:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
         assert _get_default_settings() == {"defaultProvider": "home"}
+
+    @pytest.mark.parametrize("content, detail", [("{not json", "Couldn't read"), ("[]", "JSON object")])
+    def test_bad_settings_raise_value_error_naming_file(
+        self, tmp_path, monkeypatch, content, detail
+    ):
+        (tmp_path / "settings.json").write_text(content)
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path))
+
+        with pytest.raises(ValueError, match=detail) as excinfo:
+            _get_default_settings()
+
+        assert str(tmp_path / "settings.json") in str(excinfo.value)
+
+    @patch("mellea_skills_compiler.compile.backends.pi.shutil.which", return_value="/usr/local/bin/pi")
+    def test_validate_environment_reports_bad_settings(self, _which, backend, tmp_path, monkeypatch):
+        (tmp_path / "settings.json").write_text("{not json")
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path))
+
+        is_valid, error = backend.validate_environment()
+
+        assert is_valid is False
+        assert str(tmp_path / "settings.json") in error
 
 
 class TestAgentDirHints:
