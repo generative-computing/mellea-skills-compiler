@@ -2795,6 +2795,25 @@ class TestMelleafyManifest:
             assert res.verdict == "fail"
             assert "optional" in res.failures[0].message
 
+    def test_fails_when_pipeline_param_is_posonly_or_kwonly(self):
+        for pipeline in (
+            "def run_pipeline(query: str, /) -> str:\n    return query\n",
+            "def run_pipeline(*, query: str) -> str:\n    return query\n",
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                pkg = self._pkg(
+                    tmp,
+                    {
+                        "manifest_version": "1.1.0",
+                        "package_name": "demo_mellea",
+                        "entry_signature": "run_pipeline(query: str) -> str",
+                    },
+                    pipeline=pipeline,
+                )
+                res = lint_melleafy_manifest(pkg)
+                assert res.verdict == "fail"
+                assert any("positional-only or keyword-only" in f.message for f in res.failures)
+
     def test_fails_when_pipeline_py_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             pkg = self._pkg(

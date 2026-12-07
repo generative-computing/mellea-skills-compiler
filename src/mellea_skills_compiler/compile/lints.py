@@ -2916,10 +2916,11 @@ def _check_entry_signature_against_pipeline(
     fn_node = func_defs[fn_name]
     pos_args = list(fn_node.args.posonlyargs) + list(fn_node.args.args)
     n_required_pos = len(pos_args) - len(fn_node.args.defaults)
-    declared = {a.arg for a in pos_args}
+    posonly_names = {a.arg for a in fn_node.args.posonlyargs}
+    kwonly_names = {a.arg for a in fn_node.args.kwonlyargs}
+    declared = {a.arg for a in pos_args} | kwonly_names
     required = [a.arg for a in pos_args[:n_required_pos]]
     for kw_arg, kw_default in zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults):
-        declared.add(kw_arg.arg)
         if kw_default is None:
             required.append(kw_arg.arg)
     has_varkw = fn_node.args.kwarg is not None
@@ -2933,6 +2934,25 @@ def _check_entry_signature_against_pipeline(
 
     failures: List[LintFailure] = []
     sig_params_by_name = {p["name"]: p for p in sig_params}
+    restricted_params = [
+        p["name"]
+        for p in sig_params
+        if p["name"] in posonly_names or p["name"] in kwonly_names
+    ]
+    if restricted_params:
+        failures.append(
+            LintFailure(
+                file="melleafy.json",
+                line=None,
+                column=None,
+                message=(
+                    f"melleafy.json 'entry_signature' names parameter(s) {restricted_params} "
+                    f"that are positional-only or keyword-only in pipeline.py:{fn_name}; "
+                    "entry point parameters must accept both positional and keyword calls."
+                ),
+                rule_ref=rule_ref,
+            )
+        )
     if not has_varkw:
         unknown = [p["name"] for p in sig_params if p["name"] not in declared]
         if unknown:
