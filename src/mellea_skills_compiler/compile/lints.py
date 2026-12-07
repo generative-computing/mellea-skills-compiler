@@ -456,7 +456,7 @@ def lint_runtime_defaults_bound(package_dir: Path) -> LintResult:
                         f"config.py:{name} = {actual!r} but the compile pipeline "
                         f"instructed {name} = {expected!r}. To change the default, "
                         f"edit .claude/data/runtime_defaults.json or recompile with "
-                        f"--backend / --model-id; do not edit config.py by hand."
+                        f"--skill-backend / --skill-model; do not edit config.py by hand."
                     ),
                     rule_ref="C8 runtime defaults",
                 )
@@ -2088,45 +2088,6 @@ def lint_prefix_persona(package_dir: Path) -> LintResult:
     if result.failures:
         result.verdict = "fail"
     return result
-
-
-# ─── Shared helpers: m.instruct / start_session pattern detection ───
-#
-# Used by instruct-result-parse-before-access, format-annotation, and
-# session-boundary. The three lints share the same surface (pipeline.py,
-# slots.py, constrained_slots.py) and the same notion of an "m.instruct(...)"
-# call assigned to a Name target.
-
-
-_INSTRUCT_LINT_FILES: Tuple[str, ...] = (
-    "pipeline.py",
-    "slots.py",
-    "constrained_slots.py",
-)
-
-
-def _is_m_instruct_call(node: ast.AST) -> bool:
-    """True iff node is a `Call` whose func is `m.instruct` (Attribute on Name 'm')."""
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
-    if not isinstance(func, ast.Attribute) or func.attr != "instruct":
-        return False
-    return isinstance(func.value, ast.Name) and func.value.id == "m"
-
-
-def _instruct_call_has_format_kwarg(node: ast.Call) -> bool:
-    """True iff an `m.instruct(...)` Call has a `format=` keyword."""
-    return any(kw.arg == "format" for kw in node.keywords)
-
-
-def _iter_function_scopes(tree: ast.AST):
-    """Yield every FunctionDef/AsyncFunctionDef + the module-level scope."""
-    yield tree
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield node
-
 
 
 # ─── Lint: import-soundness ───

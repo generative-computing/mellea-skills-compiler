@@ -1,0 +1,145 @@
+"""Tests for the MCP export target."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tomllib
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from mellea_skills_compiler.export.exporter import Invocation, run_export
+from mellea_skills_compiler.export.targets.mcp import _render_pyproject_toml
+
+
+def _make_compiled_skill(tmp_path: Path, *, with_scripts: bool = False) -> Path:
+    skill_dir = tmp_path / "demo_skill"
+    pkg_dir = skill_dir / "demo_skill_mellea"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "pipeline.py").write_text(
+        "def run_pipeline(query: str) -> str:\n    return query\n",
+        encoding="utf-8",
+    )
+    (pkg_dir / "melleafy.json").write_text(
+        json.dumps(
+            {
+                "manifest_version": "1.0.0",
+                "package_name": "demo_skill_mellea",
+                "entry_module": "pipeline",
+                "entry_signature": "def run_pipeline(query: str) -> str",
+                "modality": "synchronous_oneshot",
+            }
+        ),
+        encoding="utf-8",
+    )
+    if with_scripts:
+        scripts_dir = skill_dir / "scripts"
+        scripts_dir.mkdir()
+        (scripts_dir / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    return skill_dir
+
+
+@pytest.mark.parametrize("has_policy_manifest", [False, True])
+def test_pyproject_toml_packages_server_module(has_policy_manifest: bool):
+    rendered = _render_pyproject_toml(
+        tool_name="demo_skill",
+        package_name="demo_skill_mellea",
+        has_policy_manifest=has_policy_manifest,
+    )
+    data = tomllib.loads(rendered)
+    assert data["tool"]["setuptools"]["py-modules"] == ["server"]
+    assert data["tool"]["setuptools"]["packages"]["find"]["include"] == [
+        "demo_skill_mellea*"
+    ]
+    assert data["project"]["scripts"] == {"demo_skill-server": "server:mcp.run"}
+
+
+def test_pip_install_and_console_script_run(tmp_path: Path):
+    """Regression test for #147: non-editable pip install must package server.py
+    so the generated <tool>-server console script does not fail with
+    ModuleNotFoundError: No module named 'server'."""
+    pytest.importorskip("setuptools")
+    if importlib.util.find_spec("pip") is None:
+        pytest.skip("pip is not installed in this environment")
+
+    skill_dir = _make_compiled_skill(tmp_path, with_scripts=True)
+    out_dir = tmp_path / "demo_skill_mellea-mcp"
+    run_export(
+        Invocation(package_path=skill_dir, target="mcp", out_path=out_dir, force=True)
+    )
+
+    install_dir = tmp_path / "site"
+    pip_res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-build-isolation",
+            "--no-deps",
+            "--target",
+            str(install_dir),
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pip_res.returncode == 0, pip_res.stderr
+
+    assert (install_dir / "server.py").is_file()
+    assert (install_dir / "demo_skill_mellea" / "pipeline.py").is_file()
+    assert not (install_dir / "scripts").exists()
+
+    script_path = install_dir / "bin" / "demo_skill_mellea-server"
+    assert script_path.is_file()
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(install_dir)
+    script_res = subprocess.run(
+        [str(script_path)],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert "No module named 'server'" not in script_res.stderr
+    if importlib.util.find_spec("mcp") is not None:
+        assert script_res.returncode == 0, script_res.stderr
+
+
+def test_built_wheel_contains_server_and_package(tmp_path: Path, monkeypatch):
+    setuptools = pytest.importorskip("setuptools")
+    build_meta = pytest.importorskip("setuptools.build_meta")
+    assert setuptools is not None
+
+    skill_dir = _make_compiled_skill(tmp_path, with_scripts=True)
+    out_dir = tmp_path / "demo_skill_mellea-mcp"
+    run_export(
+        Invocation(package_path=skill_dir, target="mcp", out_path=out_dir, force=True)
+    )
+
+    wheel_dir = tmp_path / "dist"
+    wheel_dir.mkdir()
+    monkeypatch.chdir(out_dir)
+    wheel_name = build_meta.build_wheel(str(wheel_dir))
+
+    with zipfile.ZipFile(wheel_dir / wheel_name) as zf:
+        names = set(zf.namelist())
+        entry_points = zf.read(
+            "demo_skill_mellea_mcp_adapter-0.1.0.dist-info/entry_points.txt"
+        ).decode("utf-8")
+
+    assert "server.py" in names
+    assert "demo_skill_mellea/pipeline.py" in names
+    assert not any(n.startswith("scripts/") for n in names)
+    assert "demo_skill_mellea-server = server:mcp.run" in entry_points

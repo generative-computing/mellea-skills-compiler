@@ -47,7 +47,7 @@ mellea-skills compile <Your-local-path>/skills/weather/spec.md --backend claude
 # Explicit backend selection as bob
 mellea-skills compile <Your-local-path>/skills/weather/spec.md --backend bob
 
-# Explicit backend selection as pi (provider defaults to 'anthropic')
+# Explicit backend selection as pi (without --provider, pi's defaultProvider is used)
 mellea-skills compile <Your-local-path>/skills/weather/spec.md --backend pi --provider anthropic
 
 # Uses 'claude' by default
@@ -72,7 +72,7 @@ mellea-skills compile --repair-mode <Your-local-path>/skills/weather --model aws
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--backend`, `-b` | `claude` | Compilation backend: `claude`, `bob`, or `pi` |
-| `--provider` | `anthropic` | Provider for `--backend pi` (e.g. `anthropic`, `anthropic-proxy`, `ollama`); ignored otherwise |
+| `--provider` | pi's `defaultProvider` | Provider for `--backend pi` (e.g. `anthropic`, `anthropic-proxy`, `ollama`); ignored otherwise. The compile stops if neither is set |
 | `--model`, `-m` | Sonnet | Model used to compile the skill |
 | `--timeout`, `-t` | `4500` | Compile session timeout, in seconds (75 min) |
 | `--repair-mode`, `-r` | off | Identify and correct errors in an existing compilation |

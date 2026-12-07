@@ -59,7 +59,7 @@ def compile(
         typer.Option(
             "--model",
             "-m",
-            help="Claude model for compiling a skill. Default to Sonnet.",
+            help="Model for compiling a skill. Default to Sonnet for the claude backend; the pi backend uses its configured default model; the bob backend ignores it and picks its own model.",
         ),
     ] = None,
     timeout: Annotated[
@@ -97,7 +97,7 @@ def compile(
         typer.Option(
             "--skill-backend",
             help="Override the LLM backend used by the compiled skill at runtime "
-            "(default from mellea_skills_compiler/compile/claude/data/runtime_defaults.json).",
+            "(default from .claude/data/runtime_defaults.json).",
         ),
     ] = None,
     skill_model: Annotated[
@@ -105,7 +105,7 @@ def compile(
         typer.Option(
             "--skill-model",
             help="Override the model id used by the compiled skill at runtime "
-            "(default from mellea_skills_compiler/compile/claude/data/runtime_defaults.json).",
+            "(default from .claude/data/runtime_defaults.json).",
         ),
     ] = None,
     backend: Annotated[

@@ -379,6 +379,9 @@ def _render_pyproject_toml(
         'requires-python = ">=3.11"\n'
         "dependencies = [\n" + "".join(deps) + "]\n"
         "\n"
+        "[tool.setuptools]\n"
+        'py-modules = ["server"]\n'
+        "\n"
         "[tool.setuptools.packages.find]\n"
         'where = ["."]\n'
         f'include = ["{package_name}*"]\n'
