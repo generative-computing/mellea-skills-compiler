@@ -2211,6 +2211,11 @@ def lint_import_soundness(package_dir: Path) -> LintResult:
                     name = alias.name
                     if not name.startswith("mellea"):
                         continue
+                    # Top-level `import mellea` reaches package re-exports
+                    # (mellea.start_session, mellea.generative); grounding
+                    # indexes sub-modules only.
+                    if name == "mellea":
+                        continue
                     if name in known_modules:
                         continue
                     result.failures.append(
