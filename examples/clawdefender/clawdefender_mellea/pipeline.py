@@ -213,7 +213,7 @@ def run_pipeline(input_text: str, check_mode: str = "validate") -> SecurityScanR
             intent = _safe_parse_with_fallback(
                 intent_thunk,
                 ScanIntent,
-                query_type="validate",
+                query_type="out_of_scope",
                 target=input_text,
                 confidence=0.5,
             )
@@ -226,12 +226,19 @@ def run_pipeline(input_text: str, check_mode: str = "validate") -> SecurityScanR
     # ── Scope check ───────────────────────────────────────────────────────
     if resolved_mode == "out_of_scope":
         return SecurityScanResult(
-            clean=True,
-            severity=SeverityLevel.CLEAN,
-            score=0,
-            action="allow",
-            findings=[],
-            raw_output="",
+            clean=False,
+            severity=SeverityLevel.WARNING,
+            score=SCORE_WARNING,
+            action="warn",
+            findings=[
+                ThreatFinding(
+                    module="scope_gate",
+                    pattern="out_of_scope",
+                    severity=SeverityLevel.WARNING,
+                    score=SCORE_WARNING,
+                )
+            ],
+            raw_output="Input could not be classified into a supported ClawDefender scan mode.",
         )
 
     # ── Phase 2: deterministic tool dispatch ─────────────────────────────
