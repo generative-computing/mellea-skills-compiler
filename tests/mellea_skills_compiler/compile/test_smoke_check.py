@@ -363,3 +363,48 @@ class TestClassifyExceptionWithSkillDir:
         reason = _classify_exception(ConnectionError("nope"))
         assert reason is not None
         assert reason.startswith("backend unreachable: ConnectionError")
+
+
+class TestClassifyMissingFixtureInputPath:
+    """FileNotFoundError on a path from the fixture's own inputs -> skipped."""
+
+    def test_placeholder_path_skipped(self):
+        exc = FileNotFoundError(2, "No such file or directory", "/path/to/test/data")
+        reason = _classify_exception(
+            exc, fixture_context={"input_dir": "/path/to/test/data"}
+        )
+        assert reason is not None
+        assert "fixture input path does not exist" in reason
+        assert "/path/to/test/data" in reason
+
+    def test_not_a_directory_skipped(self):
+        exc = NotADirectoryError(20, "Not a directory", "/path/to/file.txt")
+        reason = _classify_exception(
+            exc, fixture_context={"paths": ["/path/to/file.txt"]}
+        )
+        assert reason is not None
+
+    def test_nested_path_under_fixture_dir_skipped(self):
+        exc = FileNotFoundError(2, "No such file", "/path/to/test/data/a.txt")
+        reason = _classify_exception(
+            exc, fixture_context={"input_dir": "/path/to/test/data"}
+        )
+        assert reason is not None
+
+    def test_message_fallback_without_filename(self):
+        exc = FileNotFoundError("Input not found: /path/to/test/data")
+        reason = _classify_exception(
+            exc, fixture_context={"input_dir": "/path/to/test/data"}
+        )
+        assert reason is not None
+
+    def test_unrelated_missing_file_still_fails(self):
+        exc = FileNotFoundError(2, "No such file", "/etc/internal/config.yaml")
+        assert (
+            _classify_exception(exc, fixture_context={"input_dir": "/path/to/x"})
+            is None
+        )
+
+    def test_no_fixture_context_still_fails(self):
+        exc = FileNotFoundError(2, "No such file", "/path/to/test/data")
+        assert _classify_exception(exc) is None
