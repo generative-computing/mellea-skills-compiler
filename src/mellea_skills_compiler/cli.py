@@ -180,19 +180,32 @@ def validate(
             help="Run all fixtures (default: first only).",
         ),
     ] = False,
+    fixture_timeout: Annotated[
+        Optional[float],
+        typer.Option(
+            "--fixture-timeout",
+            help="Per-fixture time limit in seconds; exceeding it fails the "
+            "fixture (default: 600; 0 disables).",
+        ),
+    ] = None,
 ):
     """
-    Run Step 7 structural lints and (unless --no-run) the fixture smoke-check.
+    Run the structural lints and (unless --no-run) the fixture smoke-check.
 
     Exit codes:
-      0  — lints passed, smoke-check passed or skipped (backend unreachable)
+      0  — lints passed, smoke-check passed or skipped (environmental cause)
       11 — at least one lint failed
       12 — smoke-check failed (lint pass, but a fixture raised an exception)
     """
     try:
         from mellea_skills_compiler.compile import compiler
 
-        compiler.validate(Path(pipeline_dir), no_run=no_run, all_fixtures=all_fixtures)
+        compiler.validate(
+            Path(pipeline_dir),
+            no_run=no_run,
+            all_fixtures=all_fixtures,
+            fixture_timeout=fixture_timeout,
+        )
     except Exception as e:
         LOGGER.error(str(e))
         raise typer.Exit(code=1)

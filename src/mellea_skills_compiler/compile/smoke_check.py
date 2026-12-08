@@ -4,11 +4,12 @@ Executes one fixture (or all, if `all_fixtures=True`) from the compiled
 package and classifies the outcome into one of three verdicts:
 
   - `passed`  — fixture executed without exception.
-  - `failed`  — fixture raised an exception other than backend-unreachable.
+  - `failed`  — fixture raised an exception that is not environmental,
+                including timeouts and HTTP errors other than 401/403.
                 Exit code 12 (distinct from lint failure exit code 11).
-  - `skipped` — LLM backend unreachable (Ollama not running, timeout, auth
-                error). Exit code 0 with a stderr warning so CI without an
-                LLM stays green while still nudging local users.
+  - `skipped` — environmental: backend unreachable, HTTP 401/403, declared
+                dependency not installed, or an unimplemented dependency stub.
+                Exit code 0 with a warning, so CI without an LLM stays green.
 
 Writes intermediate/step_7b_report.json. Does NOT trigger the repair loop —
 fixture failures require human review per `mellea-fy-validate.md`.
@@ -19,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import threading
 import time
 import traceback
 import warnings
@@ -36,6 +38,9 @@ from mellea_skills_compiler.toolkit.logging import configure_logger
 
 
 LOGGER = configure_logger()
+
+# Per-fixture wall-clock limit in seconds; ``None`` or ``<= 0`` disables it.
+DEFAULT_FIXTURE_TIMEOUT_SECONDS: float = 600.0
 
 
 # Known mismatches between Python import names and PyPI package names.
@@ -133,6 +138,64 @@ class SmokeRunResult:
             return 12
         return 0
 
+    @property
+    def executed_count(self) -> int:
+        """Fixtures that ran to a passed or failed verdict."""
+        return sum(1 for r in self.fixtures if r.verdict in ("passed", "failed"))
+
+    @property
+    def skipped_count(self) -> int:
+        return sum(1 for r in self.fixtures if r.verdict == "skipped")
+
+
+class FixtureTimeoutError(Exception):
+    """Raised when a fixture exceeds the wall-clock fixture timeout."""
+
+
+def _status_code(exc: BaseException) -> Optional[int]:
+    """Return the HTTP status code carried by ``exc`` or its cause chain, if any."""
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        response = getattr(cur, "response", None)
+        for candidate in (
+            getattr(response, "status_code", None),
+            getattr(cur, "status_code", None),
+            getattr(cur, "status", None),
+            getattr(cur, "code", None),
+        ):
+            if isinstance(candidate, int) and not isinstance(candidate, bool):
+                return candidate
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _call_with_timeout(fn, timeout: Optional[float]):
+    """Return ``fn()``, raising ``FixtureTimeoutError`` if it exceeds ``timeout`` seconds.
+
+    A timed-out call keeps running in its daemon thread, which cannot be killed.
+    """
+    if timeout is None or timeout <= 0:
+        return fn()
+
+    outcome: Dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["result"] = fn()
+        except BaseException as exc:  # noqa: BLE001 — re-raised in the caller
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=target, name="smoke-fixture", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise FixtureTimeoutError(f"fixture exceeded the {timeout:g}s fixture timeout")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("result")
+
 
 def _classify_exception(
     exc: BaseException, skill_dir: Optional[Path] = None
@@ -142,8 +205,9 @@ def _classify_exception(
     Two classes of skip:
 
     1. Backend unreachable — stdlib socket/connection errors, httpx/requests
-       library variants (by class name to avoid hard imports), HTTP auth
-       failures, and timeouts.
+       library variants (by class name to avoid hard imports), and HTTP
+       401/403 responses (matched on status code). Timeouts and other HTTP
+       errors are failures.
     2. Declared dependency missing from the compile-process venv — a
        ``ModuleNotFoundError`` whose missing module corresponds to a dep
        declared in ``skill_dir/pyproject.toml``. The skill compiles fine;
@@ -177,41 +241,26 @@ def _classify_exception(
             ConnectionResetError,
         ),
     ):
-        return f"backend unreachable: {cls_name}: {exc}"
-    if isinstance(exc, TimeoutError):
-        return f"backend unreachable: timeout: {exc}"
+        return f"backend unreachable: {cls_name}: {exc!r}"
 
     # httpx / requests / urllib3 — name-matched to avoid import dependencies
     if cls_name in (
         "ConnectError",
-        "ConnectTimeout",
-        "ReadTimeout",
-        "PoolTimeout",
         "RemoteProtocolError",
     ):
-        return f"backend unreachable: {cls_module}.{cls_name}: {exc}"
+        return f"backend unreachable: {cls_module}.{cls_name}: {exc!r}"
     if cls_name == "ConnectionError" and cls_module.startswith(
         ("requests", "urllib3", "httpx", "httpcore")
     ):
-        return f"backend unreachable: {cls_module}.{cls_name}: {exc}"
+        return f"backend unreachable: {cls_module}.{cls_name}: {exc!r}"
 
-    # HTTP auth from various libs (string match — APIs vary widely)
-    text = str(exc)
-    if (
-        "401" in text
-        or "403" in text
-        or "unauthorized" in text.lower()
-        or "authentication failed" in text.lower()
-    ):
-        return f"backend unreachable: authentication failed (check API key or env vars): {exc}"
-
-    # External HTTP service error (e.g. urllib ``HTTPError`` 4xx/5xx, raised directly
-    # or re-wrapped in a RuntimeError). The external backend the tool calls is not
-    # available in the smoke environment, so a fixture that performs a live request
-    # is exercising an un-provided external integration, not a code defect. Treat as
-    # backend-unreachable (skip) so the otherwise-valid package is not failed.
-    if cls_name == "HTTPError" or "HTTP Error 4" in text or "HTTP Error 5" in text:
-        return f"backend unreachable: external HTTP error (no live backend in smoke): {exc}"
+    # HTTP auth failure, matched on status code rather than message text.
+    status = _status_code(exc)
+    if status in (401, 403):
+        return (
+            f"backend unreachable: authentication failed "
+            f"(HTTP {status}; check API key or env vars): {exc!r}"
+        )
 
     # Unimplemented external-dependency stub. The compiler deliberately emits
     # ``NotImplementedError`` stubs for external side effects it cannot synthesise
@@ -222,7 +271,7 @@ def _classify_exception(
     # run it at validation time.
     if isinstance(exc, NotImplementedError):
         return (
-            f"unimplemented external-dependency stub exercised by this fixture: {exc} "
+            f"unimplemented external-dependency stub exercised by this fixture: {exc!r}. "
             f"The package compiled; provide or mock the dependency to run it."
         )
 
@@ -260,6 +309,7 @@ def _run_one_fixture(
     fixture: Fixture,
     skill_dir: Optional[Path] = None,
     package_dir: Optional[Path] = None,
+    timeout: Optional[float] = DEFAULT_FIXTURE_TIMEOUT_SECONDS,
 ) -> SmokeFixtureResult:
     started = time.time()
     with warnings.catch_warnings(record=True) as captured:
@@ -270,18 +320,23 @@ def _run_one_fixture(
             # resolve the same way they do for an installed skill, rather than
             # against the compiler's CWD. contextlib.chdir restores CWD afterward.
             run_dir = package_dir if package_dir is not None else Path.cwd()
-            with contextlib.chdir(run_dir):
+
+            def _invoke() -> None:
                 if isinstance(fixture.context, dict):
                     pipeline_fn(**fixture.context)
                 else:
                     pipeline_fn(fixture.context)
+
+            with contextlib.chdir(run_dir):
+                _call_with_timeout(_invoke, timeout)
         except BaseException as exc:  # noqa: BLE001 — we re-classify all
             duration = time.time() - started
             skipped_reason = _classify_exception(exc, skill_dir=skill_dir)
             if skipped_reason:
                 LOGGER.warning(
-                    "Fixture smoke-check skipped — %s. Re-run `mellea-skills validate <pkg> --run` "
-                    "once the backend is up to verify runtime behaviour.",
+                    "Fixture '%s' skipped, not executed — %s. Re-run "
+                    "`mellea-skills validate <pkg>` once the environment is ready.",
+                    fixture.id,
                     skipped_reason,
                 )
                 return SmokeFixtureResult(
@@ -294,7 +349,7 @@ def _run_one_fixture(
                 fixture_id=fixture.id,
                 verdict="failed",
                 duration_seconds=duration,
-                failure_message=f"{type(exc).__name__}: {exc}",
+                failure_message=repr(exc),
                 failure_traceback="".join(
                     traceback.format_exception(type(exc), exc, exc.__traceback__)
                 ),
@@ -326,13 +381,19 @@ def _run_one_fixture(
     )
 
 
-def run_smoke_check(package_dir: Path, all_fixtures: bool = False) -> SmokeRunResult:
+def run_smoke_check(
+    package_dir: Path,
+    all_fixtures: bool = False,
+    fixture_timeout: Optional[float] = DEFAULT_FIXTURE_TIMEOUT_SECONDS,
+) -> SmokeRunResult:
     """Execute one (or all) fixtures and write step_7b_report.json.
 
     Args:
         package_dir: compiled package directory (e.g. `<skill>/<name>_mellea`).
         all_fixtures: if False (default), only the first fixture in ALL_FIXTURES
             is executed. If True, every fixture is run sequentially.
+        fixture_timeout: wall-clock limit in seconds per fixture; exceeding it
+            fails the fixture. ``None`` or ``<= 0`` disables the limit.
     """
     pipeline_fn = load_skill_pipeline(package_dir)
     fixtures = load_fixtures(package_dir)
@@ -348,7 +409,11 @@ def run_smoke_check(package_dir: Path, all_fixtures: bool = False) -> SmokeRunRe
     for fixture in targets:
         fixture_results.append(
             _run_one_fixture(
-                pipeline_fn, fixture, skill_dir=skill_dir, package_dir=package_dir
+                pipeline_fn,
+                fixture,
+                skill_dir=skill_dir,
+                package_dir=package_dir,
+                timeout=fixture_timeout,
             )
         )
 
@@ -375,6 +440,8 @@ def run_smoke_check(package_dir: Path, all_fixtures: bool = False) -> SmokeRunRe
                 "checked_at": run.checked_at,
                 "package_path": run.package_path,
                 "overall_verdict": run.overall_verdict,
+                "fixtures_executed": run.executed_count,
+                "fixtures_skipped": run.skipped_count,
                 "fixtures": [asdict(r) for r in fixture_results],
             },
             indent=2,

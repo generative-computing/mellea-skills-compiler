@@ -119,6 +119,10 @@ mellea-skills validate <Your-local-path>/skills/weather/weather_mellea --no-run 
 |------|---------|-------------|
 | `--no-run` | off | Skip the post-lint fixture smoke-check |
 | `--all` | off | Run all fixtures (default: first only) |
+| `--fixture-timeout` | 600 | limit in seconds per fixture; exceeding it fails the fixture (`0` disables) |
+
+The smoke-check will fail on timeouts and on HTTP errors other than 401/403. It will skip a fixture if the environment is at fault (e.g. backend unreachable, 401/403, a missing declared dependency, or an unimplemented dependency stub). If every fixture is skipped a warning
+says that none ran.
 
 ### Run Skill Pipeline
 

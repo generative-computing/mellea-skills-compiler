@@ -2,6 +2,8 @@
 
 import json
 import time
+import types
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -23,20 +25,57 @@ class TestClassifyException:
         assert reason is not None
         assert reason.startswith("backend unreachable: ConnectionError")
 
-    def test_timeout_error_classified_as_skipped(self):
-        reason = _classify_exception(TimeoutError("slow"))
-        assert reason is not None
-        assert reason.startswith("backend unreachable: timeout")
+    def test_timeout_error_classified_as_failed(self):
+        assert _classify_exception(TimeoutError("slow")) is None
+        assert _classify_exception(TimeoutError()) is None
 
-    def test_http_unauthorized_classified_as_skipped(self):
-        reason = _classify_exception(Exception("HTTP 401 Unauthorized"))
+    def test_named_library_timeouts_classified_as_failed(self):
+        for name in ("ConnectTimeout", "ReadTimeout", "PoolTimeout"):
+            exc = type(name, (Exception,), {"__module__": "httpx"})("t")
+            assert _classify_exception(exc) is None
+
+    def test_http_401_status_classified_as_skipped(self):
+        exc = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
+        reason = _classify_exception(exc)
         assert reason is not None
         assert "authentication failed" in reason
 
-    def test_http_forbidden_classified_as_skipped(self):
-        reason = _classify_exception(Exception("403 Forbidden"))
+    def test_http_403_via_response_status_code_classified_as_skipped(self):
+        exc = Exception("forbidden")
+        exc.response = types.SimpleNamespace(status_code=403)
+        reason = _classify_exception(exc)
         assert reason is not None
         assert "authentication failed" in reason
+
+    def test_wrapped_401_found_via_cause(self):
+        inner = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
+        try:
+            try:
+                raise inner
+            except Exception as e:
+                raise RuntimeError("wrapped") from e
+        except RuntimeError as outer:
+            assert _classify_exception(outer) is not None
+
+    def test_401_in_message_text_is_not_auth(self):
+        assert _classify_exception(Exception("HTTP 401 Unauthorized")) is None
+        assert _classify_exception(Exception("port 14030 refused 403 items")) is None
+        assert _classify_exception(RuntimeError("authentication failed")) is None
+
+    def test_http_5xx_and_404_classified_as_failed(self):
+        for code in (404, 429, 500, 503):
+            exc = urllib.error.HTTPError("http://x", code, "err", {}, None)
+            assert _classify_exception(exc) is None
+        assert _classify_exception(RuntimeError("HTTP Error 500: boom")) is None
+
+    def test_not_implemented_still_skipped(self):
+        reason = _classify_exception(NotImplementedError("stub"))
+        assert reason is not None
+        assert "stub" in reason
+
+    def test_skip_reason_includes_repr_for_empty_message(self):
+        reason = _classify_exception(ConnectionError())
+        assert "ConnectionError()" in reason
 
     def test_value_error_classified_as_failed(self):
         reason = _classify_exception(ValueError("schema mismatch"))
@@ -85,6 +124,39 @@ class TestRunOneFixture:
         assert result.verdict == "skipped"
         assert result.skipped_reason
         assert len(result.skipped_reason) > 0
+
+    def test_timeout_error_is_failed_with_repr(self):
+        def pipeline_fn(**kwargs):
+            raise TimeoutError()
+
+        fixture = Fixture(id="f-to", context={}, description="Test fixture")
+        result = _run_one_fixture(pipeline_fn, fixture)
+        assert result.verdict == "failed"
+        assert result.failure_message == "TimeoutError()"
+
+    def test_wall_clock_timeout_fails_fixture(self):
+        def pipeline_fn(**kwargs):
+            time.sleep(2)
+
+        fixture = Fixture(id="f-slow", context={}, description="Test fixture")
+        result = _run_one_fixture(pipeline_fn, fixture, timeout=0.1)
+        assert result.verdict == "failed"
+        assert "FixtureTimeoutError" in result.failure_message
+        assert result.duration_seconds < 1.5
+
+    def test_timeout_disabled_with_none(self):
+        fixture = Fixture(id="f", context={}, description="Test fixture")
+        result = _run_one_fixture(lambda **k: "ok", fixture, timeout=None)
+        assert result.verdict == "passed"
+
+    def test_exception_propagates_from_timeout_thread(self):
+        def pipeline_fn(**kwargs):
+            raise ValueError("inside thread")
+
+        fixture = Fixture(id="f", context={}, description="Test fixture")
+        result = _run_one_fixture(pipeline_fn, fixture, timeout=5)
+        assert result.verdict == "failed"
+        assert "inside thread" in result.failure_message
 
     def test_records_duration(self):
         def pipeline_fn(**kwargs):
@@ -194,6 +266,37 @@ class TestRunSmokeCheck:
         result = run_smoke_check(tmp_path, all_fixtures=False)
 
         assert result.overall_verdict == "skipped"
+
+    def test_executed_and_skipped_counts(self, monkeypatch, tmp_path):
+        calls = {"n": 0}
+
+        def pipeline_fn(**kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ConnectionError("down")
+
+        fixtures = [
+            Fixture(id="f1", context={}, description="a"),
+            Fixture(id="f2", context={}, description="b"),
+        ]
+        self._patch_loaders(monkeypatch, pipeline_fn, fixtures)
+        result = run_smoke_check(tmp_path, all_fixtures=True)
+        assert result.overall_verdict == "passed"
+        assert result.executed_count == 1
+        assert result.skipped_count == 1
+        data = json.loads((tmp_path / "intermediate" / "step_7b_report.json").read_text())
+        assert data["fixtures_executed"] == 1
+        assert data["fixtures_skipped"] == 1
+
+    def test_timeout_makes_overall_failed(self, monkeypatch, tmp_path):
+        def pipeline_fn(**kwargs):
+            time.sleep(2)
+
+        fixtures = [Fixture(id="f1", context={}, description="a")]
+        self._patch_loaders(monkeypatch, pipeline_fn, fixtures)
+        result = run_smoke_check(tmp_path, fixture_timeout=0.1)
+        assert result.overall_verdict == "failed"
+        assert result.exit_code == 12
 
     def test_step_7b_report_shape(self, monkeypatch, tmp_path):
         fixtures = [Fixture(id="f1", context={}, description="Test fixture 1")]
