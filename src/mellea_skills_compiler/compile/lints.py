@@ -1051,6 +1051,20 @@ def _is_raw_llm_value(node: ast.AST, tainted_names: Set[str]) -> bool:
     )
 
 
+def _is_unparsed_raw_llm_value(
+    node: ast.AST,
+    tainted_names: Set[str],
+    json_modules: Set[str],
+    json_loaders: Set[str],
+) -> bool:
+    """Return True when node flows from raw LLM output without passing a JSON boundary."""
+    return (
+        _is_raw_llm_value(node, tainted_names)
+        and _call_name(node) != _LLM_JSON_HELPER
+        and not _is_json_load_call(node, json_modules, json_loaders)
+    )
+
+
 def _function_parameters(node: ast.AST) -> List[str]:
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return []
@@ -1073,16 +1087,18 @@ def _scope_tainted_names(
             if (
                 targets
                 and value is not None
-                and _is_raw_llm_value(value, tainted)
-                and _call_name(value) != _LLM_JSON_HELPER
-                and not _is_json_load_call(value, json_modules, json_loaders)
+                and _is_unparsed_raw_llm_value(
+                    value, tainted, json_modules, json_loaders
+                )
                 and not targets.issubset(tainted)
             ):
                 tainted.update(targets)
                 changed = True
 
-            if isinstance(node, (ast.For, ast.AsyncFor)) and _is_raw_llm_value(
-                node.iter, tainted
+            if isinstance(
+                node, (ast.For, ast.AsyncFor)
+            ) and _is_unparsed_raw_llm_value(
+                node.iter, tainted, json_modules, json_loaders
             ):
                 loop_targets = _target_names(node.target)
                 if not loop_targets.issubset(tainted):
@@ -1152,22 +1168,28 @@ def lint_raw_llm_json_parse(package_dir: Path) -> LintResult:
                         continue
                     parameters = _function_parameters(callee)
                     target_params = tainted_parameters[id(callee)]
-                    for index, argument in enumerate(node.args):
-                        if index < len(parameters) and _uses_names(argument, tainted):
-                            if parameters[index] not in target_params:
-                                target_params.add(parameters[index])
-                                changed = True
                     parameter_indexes = {
                         name: index for index, name in enumerate(parameters)
                     }
-                    for keyword in node.keywords:
-                        if keyword.arg in parameter_indexes and _uses_names(
-                            keyword.value, tainted
+                    bound_args: List[Tuple[str, ast.AST]] = [
+                        (parameters[index], argument)
+                        for index, argument in enumerate(node.args)
+                        if index < len(parameters)
+                    ]
+                    bound_args.extend(
+                        (parameters[parameter_indexes[keyword.arg]], keyword.value)
+                        for keyword in node.keywords
+                        if keyword.arg in parameter_indexes
+                    )
+                    for parameter, argument in bound_args:
+                        if (
+                            parameter not in target_params
+                            and _is_unparsed_raw_llm_value(
+                                argument, tainted, json_modules, json_loaders
+                            )
                         ):
-                            parameter = parameters[parameter_indexes[keyword.arg]]
-                            if parameter not in target_params:
-                                target_params.add(parameter)
-                                changed = True
+                            target_params.add(parameter)
+                            changed = True
 
         for function in functions:
             tainted = tainted_by_function.get(id(function), set())
