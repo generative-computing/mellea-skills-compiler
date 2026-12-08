@@ -141,7 +141,7 @@ def build_system_prompt(
         f"  - {mellea_package_dir}/{p}" for p in _WRAPPER_RENDERED_PATHS
     )
     return (
-        "Run the complete 10-step pipeline (Steps 0 through 7) autonomously from start to finish. "
+        "Run the complete pipeline (Steps 0 through 7) autonomously from start to finish. "
         "Do NOT pause between steps, do NOT ask for user confirmation to proceed, and do NOT stop "
         "after any individual step completes. Invoke each sub-command in sequence and continue "
         "immediately to the next step.\n\n"
@@ -189,7 +189,7 @@ def build_pi_system_prompt(
         f"  - {mellea_package_dir}/{p}" for p in _WRAPPER_RENDERED_PATHS
     )
     return (
-        "Run the complete 10-step pipeline (Steps 0 through 7) autonomously from start to finish. "
+        "Run the complete pipeline (Steps 0 through 7) autonomously from start to finish. "
         "Do NOT pause between steps, do NOT ask for user confirmation to proceed, and do NOT stop "
         "after any individual step completes.\n\n"
         "The expanded prompt below is only the orchestrator overview. The full specification "

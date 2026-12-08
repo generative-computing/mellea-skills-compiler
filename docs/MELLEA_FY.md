@@ -85,7 +85,7 @@ mellea-skills certify skills/checklist/checklist_mellea
 
 ## The Skill Spec
 
-The mellea-fy command spec lives at [`.claude/commands/mellea-fy.md`](https://github.com/generative-computing/mellea-skills-compiler/blob/main/.claude/commands/mellea-fy.md) (orchestrator) and nine sub-command files (`mellea-fy-classify.md`, `mellea-fy-inventory.md`, `mellea-fy-map.md`, `mellea-fy-deps.md`, `mellea-fy-fixtures.md`, `mellea-fy-generate.md`, `mellea-fy-artifacts.md`, `mellea-fy-validate.md`, `mellea-fy-repair.md`) in the same directory. Together they define the eight-step decomposition methodology (Steps 0–7).
+The mellea-fy command spec lives at [`.claude/commands/mellea-fy.md`](https://github.com/generative-computing/mellea-skills-compiler/blob/main/.claude/commands/mellea-fy.md) (orchestrator) and sub-command files (`mellea-fy-classify.md`, `mellea-fy-inventory.md`, `mellea-fy-map.md`, `mellea-fy-deps.md`, `mellea-fy-fixtures.md`, `mellea-fy-generate.md`, `mellea-fy-artifacts.md`, `mellea-fy-validate.md`, `mellea-fy-repair.md`, `mellea-fy-behaviours.md`) in the same directory. Together they define the decomposition methodology (Steps 0–7).
 
 For IBM Bob, the mellea-fy and related sub-command files live in [`.bob/skills/`](https://github.com/generative-computing/mellea-skills-compiler/tree/main/.bob/skills)
 

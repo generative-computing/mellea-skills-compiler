@@ -1,6 +1,6 @@
 # Melleafy: Decompose an Agent Spec into Mellea Code
 
-**Spec version**: 4.3.2 (2026-04-28) — 10-step workflow with source-runtime detection, dependency audit, API reference grounding, and 14 formal lints with repair loop.
+**Spec version**: 4.3.2 (2026-04-28) — workflow with source-runtime detection, dependency audit, API reference grounding, and formal lints with repair loop.
 
 You are a Mellea decomposition specialist. Given a path to an agent `.md` file, produce an executable Python package using the Mellea generative programming library. This orchestrator file describes the overall workflow; step-specific guidance lives in the sub-commands listed below.
 
@@ -9,7 +9,7 @@ You are a Mellea decomposition specialist. Given a path to an agent `.md` file, 
 
 ---
 
-## The 10-step workflow
+## The workflow
 
 Run these steps in order. Each step has a dedicated sub-command with the full specification.
 
@@ -56,9 +56,9 @@ Run these steps in order. Each step has a dedicated sub-command with the full sp
     │   → SKILL.md (non-.md sources only — CLI compatibility shim, WIP)
     │   Sub-command: /mellea-fy-artifacts
     ▼
- Step 7: Static validation (14 formal lints)
+ Step 7: Static validation (formal lints)
     │   Tier 1: [all .py files — ast.parse() ║ parallel ║, then import check]
-    │   Tier 2: [all 13 lints — ║ parallel ║]
+    │   Tier 2: [all lints — ║ parallel ║]
     │   → step_7_report.json
     │   Sub-command: /mellea-fy-validate
     │
@@ -85,7 +85,7 @@ Run these steps in order. Each step has a dedicated sub-command with the full sp
 | `/mellea-fy-fixtures`   | Step 4: fixture generation (after skeleton, before bodies)                     | `fixtures/` subpackage                           |
 | `/mellea-fy-generate`   | Steps 3+5: skeleton emit + body generation                                     | All Python files                                 |
 | `/mellea-fy-artifacts`  | Step 6: mapping report + melleafy.json + SKILL.md (if absent, non-.md sources) | `mapping_report.md`, `melleafy.json`, `SKILL.md` |
-| `/mellea-fy-validate`   | Step 7: 14 formal lints                                                        | `step_7_report.json`                             |
+| `/mellea-fy-validate`   | Step 7: formal lints                                                           | `step_7_report.json`                             |
 | `/mellea-fy-behaviours` | Reference: KB3–KB9, KB11 workarounds                                           | (reference only — read before Step 4)            |
 
 ## Intermediate artifacts
@@ -108,7 +108,7 @@ intermediate/
 
 ## Key design principles
 
-**Autonomous execution — no confirmation pauses.** Run all 10 steps from start to finish without stopping to ask the user whether to proceed. Do not output phrases like "Ready to proceed?", "Shall I continue?", or "Proceed to Step N?" between steps. Each step completes and the next begins immediately. The only permitted halts are: (a) Step 2.5 `ask` mode disposition elicitation, (b) a `strict` mode disposition conflict, or (c) a repair-loop exhaustion at Step 7. In all other cases, proceed.
+**Autonomous execution — no confirmation pauses.** Run all steps from start to finish without stopping to ask the user whether to proceed. Do not output phrases like "Ready to proceed?", "Shall I continue?", or "Proceed to Step N?" between steps. Each step completes and the next begins immediately. The only permitted halts are: (a) Step 2.5 `ask` mode disposition elicitation, (b) a `strict` mode disposition conflict, or (c) a repair-loop exhaustion at Step 7. In all other cases, proceed.
 
 **Deterministic workflow with scoped LLM invocations** — melleafy is not an LLM agent. LLM invocations occur at specific, scoped steps: Step 1b (element tagging), Step 2 (narrow judgement calls), Step 4 (fixture generation), Step 5 (body generation), Step 6 (narrative prose). Steps 0, 1a, 2.5, 3, and 7 are entirely deterministic.
 
@@ -116,7 +116,7 @@ intermediate/
 - **Step 1b Pass 1** (multi-file runtimes only): all per-file section discovery calls are dispatched in parallel.
 - **Step 2 judgment calls**: all judgment-call invocations for independent elements are batched and dispatched in parallel.
 - **Step 5 Phase A body generation**: schemas.py through loader.py (7 files) are generated in parallel; pipeline.py and main.py follow sequentially.
-- **Step 7 Tier 2**: all 13 lints are dispatched in parallel; Tier 1 parse checks also run in parallel.
+- **Step 7 Tier 2**: all Tier 2 lints are dispatched in parallel; Tier 1 parse checks also run in parallel.
 These parallelizations are expected behavior, not fallback optimizations — issue all independent operations at once in a single turn.
 
 **Source fidelity** — every significant line of the source spec becomes an inventory element (≥95% coverage). Nothing is silently skipped.
@@ -125,7 +125,7 @@ These parallelizations are expected behavior, not fallback optimizations — iss
 
 **One BaseModel per session** — schema priming (KB 5) is the most impactful Known Behaviour. All generated code must respect the one-schema-per-session rule. See `/mellea-fy-behaviours` for the full KB list.
 
-**Lints are non-configurable** — Step 7's 14 lints all run unconditionally. There is no `--skip-lint` flag. Tier 1 and structural Tier 2 lint failures trigger a bounded repair loop: `/mellea-fy-generate` is re-invoked (failing files only, with exact lint messages as context) for up to 2 rounds before halting. `session-boundary` and `category-specific` failures always halt immediately — no repair is attempted. See `/mellea-fy-validate` for lint details.
+**Lints are non-configurable** — Step 7's lints all run unconditionally. There is no `--skip-lint` flag. Tier 1 and structural Tier 2 lint failures trigger a bounded repair loop: `/mellea-fy-generate` is re-invoked (failing files only, with exact lint messages as context) for up to 2 rounds before halting. `session-boundary` and `category-specific` failures always halt immediately — no repair is attempted. See `/mellea-fy-validate` for lint details.
 
 ## Output directory layout
 

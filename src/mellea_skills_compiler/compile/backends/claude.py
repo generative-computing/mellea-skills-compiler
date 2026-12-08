@@ -142,7 +142,7 @@ class ClaudeCodeBackend:
     def compile(self, context: CompilationContext) -> CompilationResult:
         """Execute the full compilation workflow using Claude Code.
 
-        This method orchestrates the 10-step compilation process by invoking the
+        This method orchestrates the compilation process by invoking the
         Claude Code CLI with the `/mellea-fy` or `/mellea-fy-repair` slash command.
 
         The compilation workflow:

@@ -314,7 +314,7 @@ class TestBuildSystemPrompt:
 
     def test_includes_autonomous_run_directive(self):
         prompt = build_system_prompt("ollama", "granite4.1:3b", "src", "weather_mellea")
-        assert "Run the complete 10-step pipeline" in prompt
+        assert "Run the complete pipeline" in prompt
 
     def test_quotes_values_with_repr(self):
         # A backend with embedded single quotes should be safely repr'd

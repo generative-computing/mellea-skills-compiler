@@ -172,7 +172,7 @@ class CompilationBackend(Protocol):
     def compile(self, context: CompilationContext) -> CompilationResult:
         """Execute the full compilation workflow.
 
-        This method orchestrates the 10-step compilation process:
+        This method orchestrates the compilation process:
         1. Parse specification and extract metadata
         2. Generate inventory of required components
         3. Classify skill type and complexity
