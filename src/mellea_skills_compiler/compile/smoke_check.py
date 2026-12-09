@@ -1,4 +1,4 @@
-"""Post-lint fixture smoke-check (Step 7's `--run` mode).
+"""Post-lint fixture smoke-check (Step 7b, run by default; `--no-run` skips it).
 
 Executes one fixture (or all, if `all_fixtures=True`) from the compiled
 package and classifies the outcome into one of three verdicts:
@@ -23,6 +23,7 @@ import re
 import threading
 import time
 import traceback
+import urllib.error
 import warnings
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -152,29 +153,42 @@ class FixtureTimeoutError(Exception):
     """Raised when a fixture exceeds the wall-clock fixture timeout."""
 
 
-def _status_code(exc: BaseException) -> Optional[int]:
-    """Return the HTTP status code carried by ``exc`` or its cause chain, if any."""
+def _auth_status(exc: BaseException) -> Optional[int]:
+    """Return the first HTTP 401/403 status found on ``exc`` or its cause chain.
+
+    Statuses are read from ``response.status_code``, ``status_code`` and ``status``,
+    and from ``code`` only on ``urllib.error.HTTPError``; elsewhere ``code`` is
+    usually not an HTTP status.
+    """
     seen = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        response = getattr(cur, "response", None)
-        for candidate in (
-            getattr(response, "status_code", None),
+        candidates = [
+            getattr(getattr(cur, "response", None), "status_code", None),
             getattr(cur, "status_code", None),
             getattr(cur, "status", None),
-            getattr(cur, "code", None),
-        ):
-            if isinstance(candidate, int) and not isinstance(candidate, bool):
+        ]
+        if isinstance(cur, urllib.error.HTTPError):
+            candidates.append(cur.code)
+        for candidate in candidates:
+            if candidate in (401, 403) and not isinstance(candidate, bool):
                 return candidate
         cur = cur.__cause__ or cur.__context__
     return None
 
 
-def _call_with_timeout(fn, timeout: Optional[float]):
-    """Return ``fn()``, raising ``FixtureTimeoutError`` if it exceeds ``timeout`` seconds.
+def _timed_out(result: SmokeFixtureResult) -> bool:
+    """True if ``result`` failed with a ``FixtureTimeoutError``."""
+    return result.verdict == "failed" and (result.failure_message or "").startswith(
+        FixtureTimeoutError.__name__
+    )
 
-    A timed-out call keeps running in its daemon thread, which cannot be killed.
+
+def _call_with_timeout(fn, timeout: Optional[float]):
+    """Return ``fn()``, raising ``FixtureTimeoutError`` after ``timeout`` seconds.
+
+    A timed-out call keeps running in its daemon thread; it cannot be killed.
     """
     if timeout is None or timeout <= 0:
         return fn()
@@ -206,8 +220,8 @@ def _classify_exception(
 
     1. Backend unreachable — stdlib socket/connection errors, httpx/requests
        library variants (by class name to avoid hard imports), and HTTP
-       401/403 responses (matched on status code). Timeouts and other HTTP
-       errors are failures.
+       401/403 responses (matched on status code). Timeouts and all other
+       HTTP errors are failures.
     2. Declared dependency missing from the compile-process venv — a
        ``ModuleNotFoundError`` whose missing module corresponds to a dep
        declared in ``skill_dir/pyproject.toml``. The skill compiles fine;
@@ -255,8 +269,8 @@ def _classify_exception(
         return f"backend unreachable: {cls_module}.{cls_name}: {exc!r}"
 
     # HTTP auth failure, matched on status code rather than message text.
-    status = _status_code(exc)
-    if status in (401, 403):
+    status = _auth_status(exc)
+    if status is not None:
         return (
             f"backend unreachable: authentication failed "
             f"(HTTP {status}; check API key or env vars): {exc!r}"
@@ -406,16 +420,33 @@ def run_smoke_check(
     skill_dir = package_dir.parent
 
     fixture_results: List[SmokeFixtureResult] = []
-    for fixture in targets:
-        fixture_results.append(
-            _run_one_fixture(
-                pipeline_fn,
-                fixture,
-                skill_dir=skill_dir,
-                package_dir=package_dir,
-                timeout=fixture_timeout,
-            )
+    for index, fixture in enumerate(targets):
+        result = _run_one_fixture(
+            pipeline_fn,
+            fixture,
+            skill_dir=skill_dir,
+            package_dir=package_dir,
+            timeout=fixture_timeout,
         )
+        fixture_results.append(result)
+        if _timed_out(result):
+            # The timed-out thread keeps running and shares cwd and warning state,
+            # so later fixtures would interleave with it. Stop and record them.
+            for skipped in targets[index + 1 :]:
+                LOGGER.warning(
+                    "Fixture '%s' not run: fixture '%s' timed out.",
+                    skipped.id,
+                    fixture.id,
+                )
+                fixture_results.append(
+                    SmokeFixtureResult(
+                        fixture_id=skipped.id,
+                        verdict="skipped",
+                        duration_seconds=0.0,
+                        skipped_reason=f"not run: fixture '{fixture.id}' timed out",
+                    )
+                )
+            break
 
     if any(r.verdict == "failed" for r in fixture_results):
         overall = "failed"

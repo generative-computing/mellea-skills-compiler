@@ -126,14 +126,22 @@ def compile(
             "pi's defaultModel is used, and with it its defaultProvider.",
         ),
     ] = None,
+    fixture_timeout: Annotated[
+        Optional[float],
+        typer.Option(
+            "--fixture-timeout",
+            help="Per-fixture time limit in seconds for the post-compile "
+            "smoke-check; exceeding it fails the fixture (default: 600; 0 disables).",
+        ),
+    ] = None,
 ) -> None:
     """
     Compile Mellea skill specification into a Mellea pipeline using mellea-fy Claude command.
 
     After mellea-fy returns successfully, automatically chains into validate:
-    runs the structural lints (Step 7) and (unless --no-run) executes one fixture
-    against the LLM backend. A green compile means compiled + lints passed +
-    smoke-check passed (or skipped because backend was unreachable).
+    runs the structural lints and (unless --skip-smoke-check) executes one
+    fixture. A green compile means compiled + lints passed + smoke-check passed
+    or skipped for an environmental cause (a warning is logged when none ran).
     """
     try:
         from mellea_skills_compiler.compile import compiler
@@ -149,6 +157,7 @@ def compile(
             skill_model=skill_model,
             backend=backend,
             provider=provider,
+            fixture_timeout=fixture_timeout,
         )
     except Exception as e:
         LOGGER.error(str(e))

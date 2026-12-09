@@ -57,6 +57,25 @@ class TestClassifyException:
         except RuntimeError as outer:
             assert _classify_exception(outer) is not None
 
+    def test_unrelated_wrapper_code_does_not_hide_nested_401(self):
+        inner = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
+        outer = RuntimeError("wrapped")
+        outer.code = 1  # e.g. an exit code, not an HTTP status
+        outer.__cause__ = inner
+        reason = _classify_exception(outer)
+        assert reason is not None
+        assert "authentication failed" in reason
+
+    def test_non_http_integers_are_not_auth(self):
+        for attr in ("code", "status", "status_code"):
+            exc = RuntimeError("x")
+            setattr(exc, attr, 403 if attr == "code" else 0)
+            assert _classify_exception(exc) is None
+        # `.code` is only trusted on urllib.error.HTTPError.
+        exc = RuntimeError("x")
+        exc.code = 403
+        assert _classify_exception(exc) is None
+
     def test_401_in_message_text_is_not_auth(self):
         assert _classify_exception(Exception("HTTP 401 Unauthorized")) is None
         assert _classify_exception(Exception("port 14030 refused 403 items")) is None
@@ -297,6 +316,38 @@ class TestRunSmokeCheck:
         result = run_smoke_check(tmp_path, fixture_timeout=0.1)
         assert result.overall_verdict == "failed"
         assert result.exit_code == 12
+
+    def test_timeout_stops_remaining_fixtures(self, monkeypatch, tmp_path):
+        calls = []
+
+        def pipeline_fn(**kwargs):
+            calls.append(kwargs["n"])
+            time.sleep(2)
+
+        fixtures = [
+            Fixture(id=f"f{i}", context={"n": i}, description="x") for i in range(3)
+        ]
+        self._patch_loaders(monkeypatch, pipeline_fn, fixtures)
+        result = run_smoke_check(tmp_path, all_fixtures=True, fixture_timeout=0.1)
+        assert calls == [0]
+        assert [r.verdict for r in result.fixtures] == ["failed", "skipped", "skipped"]
+        assert "timed out" in result.fixtures[1].skipped_reason
+        assert result.overall_verdict == "failed"
+        assert result.executed_count == 1
+
+    def test_non_timeout_failure_does_not_stop_remaining_fixtures(
+        self, monkeypatch, tmp_path
+    ):
+        def pipeline_fn(**kwargs):
+            if kwargs["n"] == 0:
+                raise ValueError("boom")
+
+        fixtures = [
+            Fixture(id=f"f{i}", context={"n": i}, description="x") for i in range(2)
+        ]
+        self._patch_loaders(monkeypatch, pipeline_fn, fixtures)
+        result = run_smoke_check(tmp_path, all_fixtures=True)
+        assert [r.verdict for r in result.fixtures] == ["failed", "passed"]
 
     def test_step_7b_report_shape(self, monkeypatch, tmp_path):
         fixtures = [Fixture(id="f1", context={}, description="Test fixture 1")]

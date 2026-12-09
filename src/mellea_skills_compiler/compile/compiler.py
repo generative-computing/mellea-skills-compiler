@@ -233,6 +233,7 @@ def compile(
     skill_model: Optional[str] = None,
     backend: str = "claude",
     provider: Optional[str] = None,
+    fixture_timeout: Optional[float] = None,
 ) -> None:
     """Compile an agent specification into a Mellea skill package.
 
@@ -275,6 +276,10 @@ def compile(
             *compilation* backend when it supports provider selection
             (pi-only currently, e.g. "anthropic", "ollama"). Ignored by
             backends that don't support it. Defaults to None.
+        fixture_timeout (Optional[float], optional): Per-fixture wall-clock limit in
+            seconds for the post-compile smoke-check; exceeding it fails the
+            fixture. ``None`` uses the default (600); ``0`` disables the limit.
+            Defaults to None.
 
     Raises:
         RuntimeError: If the requested backend is unavailable or if compilation
@@ -450,7 +455,12 @@ def compile(
         render_writers(mellea_dir, enforce=True)
 
         # Run structural lints and optional smoke-check tests
-        validate(mellea_dir, no_run=skip_smoke_check, all_fixtures=False)
+        validate(
+            mellea_dir,
+            no_run=skip_smoke_check,
+            all_fixtures=False,
+            fixture_timeout=fixture_timeout,
+        )
     except Exception as e:
         raise RuntimeError(
             f"Compilation failed with backend '{backend}': {str(e)}"
