@@ -151,18 +151,24 @@ def _missing_fixture_input_path(exc: BaseException, context: Any) -> Optional[st
 
     Matches ``exc.filename`` against the fixture's string inputs, either exactly
     or as a path under one. Without a filename, falls back to finding a
-    slash-containing input in the message.
+    slash-containing input in the message, on a path boundary (so ``/a`` does
+    not match ``/abc/x``). Inputs that are only slashes (``/``) are ignored:
+    they would match every absolute path and mask real defects.
     """
     if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
         return None
     failing = exc.filename if isinstance(exc.filename, str) else None
+    message = str(exc)
     for path in map(str.strip, _iter_strings(context)):
-        if not path:
+        base = path.rstrip("/")
+        if not base:
             continue
         if failing is not None:
-            if failing == path or failing.startswith(path.rstrip("/") + "/"):
+            if failing == path or failing.startswith(base + "/"):
                 return path
-        elif "/" in path and path in str(exc):
+        elif "/" in base and re.search(
+            rf"(?<![\w./~-]){re.escape(base)}(?![\w.-])", message
+        ):
             return path
     return None
 

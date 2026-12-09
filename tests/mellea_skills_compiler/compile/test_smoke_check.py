@@ -405,6 +405,47 @@ class TestClassifyMissingFixtureInputPath:
             is None
         )
 
+    @pytest.mark.parametrize("root", ["/", "//", " / "])
+    def test_root_input_does_not_match_filename(self, root):
+        exc = FileNotFoundError(2, "No such file", "/etc/x")
+        assert _classify_exception(exc, fixture_context={"input_dir": root}) is None
+
+    @pytest.mark.parametrize("root", ["/", "//"])
+    def test_root_input_does_not_match_message(self, root):
+        exc = FileNotFoundError("Input not found: /etc/x")
+        assert _classify_exception(exc, fixture_context={"input_dir": root}) is None
+
+    def test_message_match_requires_path_boundary(self):
+        exc = FileNotFoundError("Input not found: /abc/x")
+        assert _classify_exception(exc, fixture_context={"input_dir": "/a"}) is None
+
+    def test_message_match_not_inside_longer_path(self):
+        exc = FileNotFoundError("Input not found: /x/a/y")
+        assert _classify_exception(exc, fixture_context={"input_dir": "/a"}) is None
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Input not found: '/path/to/data'",
+            "Input not found: /path/to/data",
+            "Input not found: /path/to/data/a.txt",
+            "/path/to/data does not exist",
+        ],
+    )
+    def test_message_match_on_boundary_skipped(self, message):
+        exc = FileNotFoundError(message)
+        reason = _classify_exception(
+            exc, fixture_context={"input_dir": "/path/to/data"}
+        )
+        assert reason is not None
+
+    def test_trailing_slash_input_matches_nested_filename(self):
+        exc = FileNotFoundError(2, "No such file", "/path/to/data/a.txt")
+        assert (
+            _classify_exception(exc, fixture_context={"input_dir": "/path/to/data/"})
+            is not None
+        )
+
     def test_no_fixture_context_still_fails(self):
         exc = FileNotFoundError(2, "No such file", "/path/to/test/data")
         assert _classify_exception(exc) is None
