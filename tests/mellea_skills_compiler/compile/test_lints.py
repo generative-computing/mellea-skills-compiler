@@ -2345,6 +2345,46 @@ class TestImportSoundness:
             assert result.verdict == "fail"
             assert "mellea.nonexistent" in result.failures[0].message
 
+    def test_unrelated_mellea_prefixed_packages_ignored(self):
+        """Top-level packages starting with `mellea` (e.g. `mellea_skills_compiler`,
+        `mellea_contribs`) are not `mellea` submodules and must pass."""
+        files = {
+            "pipeline.py": (
+                "import mellea_skills_compiler.runtime\n"
+                "import mellea_contribs\n"
+                "from mellea_skills_compiler.runtime import something\n"
+                "from mellea_contribs.foo import bar\n"
+                "from .mellea.local_mod import helper\n"
+                "def run_pipeline(x): return x\n"
+            ),
+            "intermediate/mellea_api_ref.json": _API_REF_WITH_MODULES,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), files)
+            result = lint_import_soundness(pkg)
+            assert result.verdict == "pass"
+
+    def test_mixed_mellea_prefixed_and_invalid_mellea_import_fails(self):
+        """Regression guard: invalid `mellea.*` imports must still fail even when
+        alongside `mellea_*` packages."""
+        files = {
+            "pipeline.py": (
+                "import mellea_skills_compiler.runtime, mellea.not_a_module\n"
+                "from mellea.model_options import ModelOption\n"
+                "def run_pipeline(x): return x\n"
+            ),
+            "intermediate/mellea_api_ref.json": _API_REF_WITH_MODULES,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = _make_package(Path(tmp), files)
+            result = lint_import_soundness(pkg)
+            assert result.verdict == "fail"
+            messages = [f.message for f in result.failures]
+            assert len(messages) == 2
+            assert any("mellea.not_a_module" in m for m in messages)
+            assert any("mellea.model_options" in m for m in messages)
+            assert all("mellea_skills_compiler" not in m for m in messages)
+
 
 # ─── TestImportSideEffects ───
 
