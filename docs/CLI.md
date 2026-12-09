@@ -77,6 +77,7 @@ mellea-skills compile --repair-mode <Your-local-path>/skills/weather --model aws
 | `--timeout`, `-t` | `4500` | Compile session timeout, in seconds (75 min) |
 | `--repair-mode`, `-r` | off | Identify and correct errors in an existing compilation |
 | `--skip-smoke-check` | off | Skip the post-compile fixture smoke-check |
+| `--fixture-timeout` | `600` | Per-fixture time limit in seconds for the smoke-check; exceeding it fails the fixture (`0` disables) |
 | `--refresh-cache` | off | Refresh the grounding caches (`~/.cache/mellea-skills-compiler/`) before compiling |
 | `--skill-backend` | from `runtime_defaults.json` | LLM backend the compiled skill uses at runtime |
 | `--skill-model` | from `runtime_defaults.json` | Model id the compiled skill uses at runtime |
@@ -119,6 +120,10 @@ mellea-skills validate <Your-local-path>/skills/weather/weather_mellea --no-run 
 |------|---------|-------------|
 | `--no-run` | off | Skip the post-lint fixture smoke-check |
 | `--all` | off | Run all fixtures (default: first only) |
+| `--fixture-timeout` | `600` | Per-fixture time limit in seconds; exceeding it fails the fixture (`0` disables) |
+
+The smoke-check will fail on timeouts and on HTTP errors other than 401/403. It will skip a fixture if the environment is at fault (e.g. backend unreachable, 401/403, a missing declared dependency, or an unimplemented dependency stub). If every fixture is skipped a warning
+says that none ran. After a timeout the remaining fixtures are recorded as skipped (not run).
 
 ### Run Skill Pipeline
 

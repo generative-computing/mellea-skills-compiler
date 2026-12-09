@@ -211,19 +211,21 @@ Requires an intact `intermediate/` directory in the target package. If `melleafy
 
 ---
 
-## Post-lint fixture smoke-check (`--run` mode, default ON)
+## Post-lint fixture smoke-check (default ON; `--no-run` skips it)
 
 
 The smoke check produces one of three verdicts:
 
 - **`passed`** — fixture executed to completion without exception. Exit code **0**. `step_7b_report.json` records the fixture id, duration, and output schema type.
-- **`failed`** — fixture raised an exception or violated an assertion the runner can detect. Exit code **12** (distinct from **11** for static lint failure). `step_7b_report.json` records the traceback and fixture context. Does **not** trigger the repair loop — a fixture failure requires human review, not automated re-generation.
-- **`skipped`** — LLM backend unreachable (e.g. Ollama not running, API endpoint timing out, missing API key). Exit code **0** with a stderr warning: _"Fixture smoke-check skipped — LLM backend unreachable: <reason>. Re-run `mellea-skills validate <pkg> --run` once the backend is up to verify runtime behaviour."_ `step_7b_report.json` records the verdict as `skipped` with the underlying error. This keeps CI green for environments without an LLM while still nudging local users.
+- **`failed`** — fixture raised an exception or violated an assertion the runner can detect, including a fixture timeout or an HTTP error other than 401/403. After a timeout the remaining fixtures are recorded as `skipped` (not run). Exit code **12** (distinct from **11** for static lint failure). `step_7b_report.json` records the traceback and fixture context. Does **not** trigger the repair loop — a fixture failure requires human review, not automated re-generation.
+- **`skipped`** — environmental cause: LLM backend unreachable (e.g. Ollama not running, connection refused), HTTP 401/403 (missing or invalid API key), a declared dependency not installed, or an unimplemented dependency stub. Exit code **0** with a warning: _"Fixture '<id>' skipped, not executed — <reason>. Re-run `mellea-skills validate <pkg>` once the environment is ready."_ If no fixture executed at all, a further warning says that runtime behaviour is unverified. `step_7b_report.json` records the verdict as `skipped` with the underlying error. This keeps CI green for environments without an LLM while still nudging local users.
 
 Detection of "backend unreachable" vs "fixture genuinely failed":
 
-- `ConnectionError`, `TimeoutError`, `requests.exceptions.ConnectionError`, or any `httpx.ConnectError` thrown during `start_session()` → **skipped**
-- Authentication errors (401/403 from a remote API) → **skipped** with a more specific message: _"backend unreachable: authentication failed (check API key or env vars)"_
-- Any other exception (TypeError, ValueError, AssertionError, schema validation errors, `mellea` exceptions) → **failed**
+- `ConnectionError` (and its stdlib subclasses), `requests`/`urllib3`/`httpx` connection errors, or any `httpx.ConnectError` / `RemoteProtocolError` → **skipped**
+- Timeouts (`TimeoutError`, library read/connect timeouts, or the fixture wall-clock limit) → **failed**
+- Authentication errors, matched on the HTTP status code (401/403) carried by the exception or its cause chain — never on text in the message → **skipped** with a more specific message: _"backend unreachable: authentication failed (check API key or env vars)"_
+- Declared dependency missing (`ModuleNotFoundError` for a module in the skill's `pyproject.toml`) or `NotImplementedError` from an unimplemented dependency stub → **skipped**
+- Any other exception, including other HTTP 4xx/5xx errors (TypeError, ValueError, AssertionError, schema validation errors, `mellea` exceptions) → **failed**
 
-The `--run` mode is invoked automatically at the end of the `compile` command — a green compile output now means _the package compiled, passed all static lints, and successfully executed at least one fixture_. The `compile` command exits 0 on a `skipped` verdict (matching the local-CI convention) so users without an LLM backend can still get a passing compile, but the skip warning is printed loudly.
+The smoke check runs automatically at the end of `compile` (unless `--skip-smoke-check`). A green compile with no skip warning means _the package compiled, passed all static lints, and executed at least one fixture_. `compile` exits 0 on a `skipped` verdict (the local-CI convention) so users without an LLM backend still get a passing compile, with a warning logged.
