@@ -134,22 +134,62 @@ class SmokeRunResult:
         return 0
 
 
+def _iter_strings(value: Any):
+    """Yield every string in a nested fixture context."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _iter_strings(v)
+    elif isinstance(value, (list, tuple, set)):
+        for v in value:
+            yield from _iter_strings(v)
+
+
+def _missing_fixture_input_path(exc: BaseException, context: Any) -> Optional[str]:
+    """Return the fixture input path that ``exc`` reports as missing, if any.
+
+    Matches ``exc.filename`` against the fixture's string inputs, either exactly
+    or as a path under one. Without a filename, falls back to finding a
+    slash-containing input in the message, on a path boundary (so ``/a`` does
+    not match ``/abc/x``). Inputs that are only slashes (``/``) are ignored:
+    they would match every absolute path and mask real defects.
+    """
+    if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        return None
+    failing = exc.filename if isinstance(exc.filename, str) else None
+    message = str(exc)
+    for path in map(str.strip, _iter_strings(context)):
+        base = path.rstrip("/")
+        if not base:
+            continue
+        if failing is not None:
+            if failing == path or failing.startswith(base + "/"):
+                return path
+        elif "/" in base and re.search(
+            rf"(?<![\w./~-]){re.escape(base)}(?![\w.-])", message
+        ):
+            return path
+    return None
+
+
 def _classify_exception(
-    exc: BaseException, skill_dir: Optional[Path] = None
+    exc: BaseException,
+    skill_dir: Optional[Path] = None,
+    fixture_context: Any = None,
 ) -> Optional[str]:
     """Return a non-None 'skipped' reason if the exception is environmental.
 
-    Two classes of skip:
+    Skips:
 
     1. Backend unreachable — stdlib socket/connection errors, httpx/requests
-       library variants (by class name to avoid hard imports), HTTP auth
+       library variants, HTTP auth
        failures, and timeouts.
     2. Declared dependency missing from the compile-process venv — a
        ``ModuleNotFoundError`` whose missing module corresponds to a dep
-       declared in ``skill_dir/pyproject.toml``. The skill compiles fine;
-       the user just needs ``pip install -e .`` before runtime verification.
-       Distinguished from a real code bug (LLM imports something it didn't
-       declare), which is left to fall through to the failed path.
+       declared in ``skill_dir/pyproject.toml``.
+    3. Fixture input path missing — a ``FileNotFoundError`` /
+       ``NotADirectoryError`` for a path from the fixture's inputs
     """
     cls_name = type(exc).__name__
     cls_module = type(exc).__module__
@@ -166,6 +206,15 @@ def _classify_exception(
                 f"it; run `pip install -e .` in the skill directory and "
                 f"re-run the smoke check to verify runtime behaviour."
             )
+
+    # Fixture input path missing — a fixture problem, not a package defect.
+    missing_input = _missing_fixture_input_path(exc, fixture_context)
+    if missing_input is not None:
+        return (
+            f"fixture input path does not exist: {missing_input!r} "
+            f"(likely a placeholder). Point the fixture at real sample data "
+            f"and re-run to verify runtime behaviour."
+        )
 
     # stdlib network errors
     if isinstance(
@@ -277,7 +326,9 @@ def _run_one_fixture(
                     pipeline_fn(fixture.context)
         except BaseException as exc:  # noqa: BLE001 — we re-classify all
             duration = time.time() - started
-            skipped_reason = _classify_exception(exc, skill_dir=skill_dir)
+            skipped_reason = _classify_exception(
+                exc, skill_dir=skill_dir, fixture_context=fixture.context
+            )
             if skipped_reason:
                 LOGGER.warning(
                     "Fixture smoke-check skipped — %s. Re-run `mellea-skills validate <pkg> --run` "
