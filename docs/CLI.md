@@ -39,6 +39,8 @@ mellea-skills compile <Your-local-path>/skills/weather/spec.md
 mellea-skills compile <Your-local-path>/skills/weather
 ```
 
+> **Note:** The skill name in the specification (the `name` field in the frontmatter) and the skill folder name should start with a letter or a number.
+
 The `--backend` flag selects which agent performs the compilation (`claude`, `bob`, or `pi`):
 ```bash
 # Explicit backend selection as claude

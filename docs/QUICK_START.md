@@ -12,6 +12,8 @@ Download one of the skill specifications from GitHub or use your own specificati
 
 - Example skills: https://github.com/generative-computing/mellea-skills-compiler/tree/main/skills
 
+> **Note:** The skill name in the specification (the `name` field in the frontmatter) and the skill folder name should start with a letter or a number.
+
 ## Choose your Ollama models
 
 We recommend downloading the Ollama models `granite4.1:3b` and `ibm/granite3.3-guardian:8b` beforehand, as they are set as defaults.
