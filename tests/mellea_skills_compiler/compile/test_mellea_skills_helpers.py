@@ -71,6 +71,18 @@ class TestDerivePackageName:
         )
         assert result == "weather_mellea"
 
+    def test_prefixes_underscore_when_name_starts_with_digit(self):
+        result = _derive_mellea_package_name(Path("/x/y/spec.md"), {"name": "1password"})
+        assert result == "_1password_mellea"
+        assert result.isidentifier()
+
+    def test_digit_prefix_applies_to_directory_name(self, tmp_path):
+        skill_dir = tmp_path / "3d-viewer"
+        skill_dir.mkdir()
+        result = _derive_mellea_package_name(skill_dir, None)
+        assert result == "_3d_viewer_mellea"
+        assert result.isidentifier()
+
     def test_falls_back_to_skill_for_empty_input(self):
         # Empty frontmatter name AND empty parent dir name -> safe fallback "skill".
         # Path("/spec.md").parent.name == "" so the helper's `.strip("_") or "skill"`
