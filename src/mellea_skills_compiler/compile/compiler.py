@@ -131,6 +131,9 @@ def _derive_mellea_package_name(spec_path: Path, frontmatter: Optional[Dict]) ->
     while "__" in name:
         name = name.replace("__", "_")
     name = name.strip("_") or "skill"
+
+    if name[0].isdigit():
+        name = f"_{name}"
     return f"{name}_mellea"
 
 
