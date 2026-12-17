@@ -6,6 +6,7 @@ import pytest
 
 from mellea_skills_compiler.compile.writers import config_writer, fixtures_writer
 
+
 # Multi-line values that a naive triple-quoted literal would break or silently change.
 TRICKY_VALUES = [
     'NAME="Ubuntu"\nVERSION="22.04"',  # ends in a double quote
