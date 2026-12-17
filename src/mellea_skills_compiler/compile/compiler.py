@@ -134,7 +134,13 @@ def _derive_mellea_package_name(spec_path: Path, frontmatter: Optional[Dict]) ->
     return f"{name}_mellea"
 
 
-def validate(package_dir: Path, *, no_run: bool, all_fixtures: bool) -> None:
+def validate(
+    package_dir: Path,
+    *,
+    no_run: bool,
+    all_fixtures: bool,
+    fixture_timeout: Optional[float] = None,
+) -> None:
     """Shared implementation for the validate command and the compile auto-chain."""
     if not package_dir.exists() or not package_dir.is_dir():
         raise Exception(f"Package directory does not exist: {package_dir}")
@@ -165,10 +171,18 @@ def validate(package_dir: Path, *, no_run: bool, all_fixtures: bool) -> None:
         LOGGER.info("Smoke-check skipped (--no-run).")
         return
 
-    from mellea_skills_compiler.compile.smoke_check import run_smoke_check
+    from mellea_skills_compiler.compile.smoke_check import (
+        DEFAULT_FIXTURE_TIMEOUT_SECONDS,
+        run_smoke_check,
+    )
+
+    if fixture_timeout is None:
+        fixture_timeout = DEFAULT_FIXTURE_TIMEOUT_SECONDS
 
     try:
-        smoke_result = run_smoke_check(package_dir, all_fixtures=all_fixtures)
+        smoke_result = run_smoke_check(
+            package_dir, all_fixtures=all_fixtures, fixture_timeout=fixture_timeout
+        )
     except Exception as exc:
         raise Exception(
             f"Smoke-check infrastructure error (could not even start): {exc}"
@@ -186,10 +200,25 @@ def validate(package_dir: Path, *, no_run: bool, all_fixtures: bool) -> None:
             f"Smoke-check failed. Report at {package_dir}/intermediate/step_7b_report.json"
         )
 
+    if smoke_result.executed_count == 0:
+        LOGGER.warning(
+            "Smoke-check executed no fixtures (%d skipped); runtime behaviour is "
+            "unverified. Fix the environment and re-run `mellea-skills validate %s`.",
+            smoke_result.skipped_count,
+            package_dir,
+        )
+        return
+
+    if smoke_result.skipped_count:
+        LOGGER.warning(
+            "Smoke-check skipped %d of %d fixture(s).",
+            smoke_result.skipped_count,
+            len(smoke_result.fixtures),
+        )
     LOGGER.info(
         "Smoke-check %s — %d fixture(s) executed.",
         smoke_result.overall_verdict,
-        len(smoke_result.fixtures),
+        smoke_result.executed_count,
     )
 
 
@@ -204,6 +233,7 @@ def compile(
     skill_model: Optional[str] = None,
     backend: str = "claude",
     provider: Optional[str] = None,
+    fixture_timeout: Optional[float] = None,
 ) -> None:
     """Compile an agent specification into a Mellea skill package.
 
@@ -246,6 +276,10 @@ def compile(
             *compilation* backend when it supports provider selection
             (pi-only currently, e.g. "anthropic", "ollama"). Ignored by
             backends that don't support it. Defaults to None.
+        fixture_timeout (Optional[float], optional): Per-fixture wall-clock limit in
+            seconds for the post-compile smoke-check; exceeding it fails the
+            fixture. ``None`` uses the default (600); ``0`` disables the limit.
+            Defaults to None.
 
     Raises:
         RuntimeError: If the requested backend is unavailable or if compilation
@@ -421,7 +455,12 @@ def compile(
         render_writers(mellea_dir, enforce=True)
 
         # Run structural lints and optional smoke-check tests
-        validate(mellea_dir, no_run=skip_smoke_check, all_fixtures=False)
+        validate(
+            mellea_dir,
+            no_run=skip_smoke_check,
+            all_fixtures=False,
+            fixture_timeout=fixture_timeout,
+        )
     except Exception as e:
         raise RuntimeError(
             f"Compilation failed with backend '{backend}': {str(e)}"
