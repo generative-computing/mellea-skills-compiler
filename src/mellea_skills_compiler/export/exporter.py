@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -20,6 +19,78 @@ EXPORT_VERSION = "0.1.0"
 MIN_MANIFEST_VERSION = Version("1.0.0")
 
 SUPPORTED_TARGETS = {"langgraph", "claude-code", "mcp", "pi"}
+
+def _validate_export_manifest_version(raw_mv: Any) -> Optional[str]:
+    """Validate raw manifest_version string against MIN_MANIFEST_VERSION.
+
+    Returns an error message string if invalid or below MIN_MANIFEST_VERSION,
+    or None when valid for export.
+    """
+    if not isinstance(raw_mv, str) or not raw_mv.strip():
+        return f"manifest_version {raw_mv!r} is not a valid semver string"
+    stripped = raw_mv.strip()
+    mv = stripped if stripped.count(".") >= 2 else stripped + ".0"
+    try:
+        parsed = Version(mv)
+    except Exception:
+        return f"manifest_version '{raw_mv}' is not a valid semver string"
+    if parsed < MIN_MANIFEST_VERSION:
+        return f"manifest_version {raw_mv} < required {MIN_MANIFEST_VERSION}"
+    return None
+
+
+def _parse_entry_signature_ast(
+    sig_str: Any,
+) -> tuple[Optional[str], Optional[ast.FunctionDef], Optional[str]]:
+    """Parse ``entry_signature`` with Python's ``ast`` module.
+
+    Returns ``(source_text, fn_def, None)`` when valid, or
+    ``(None, None, error_message)`` otherwise.
+    """
+    if not isinstance(sig_str, str) or not sig_str.strip():
+        return None, None, "manifest missing 'entry_signature'"
+    src = f"def {sig_str.strip()}: ..."
+    try:
+        (fn,) = ast.parse(src).body
+    except (SyntaxError, ValueError) as exc:
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} is malformed: "
+            f"{getattr(exc, 'msg', exc)}",
+        )
+    if (
+        not isinstance(fn, ast.FunctionDef)
+        or len(fn.body) != 1
+        or not isinstance(fn.body[0], ast.Expr)
+        or not isinstance(fn.body[0].value, ast.Constant)
+        or fn.body[0].value.value is not Ellipsis
+    ):
+        return None, None, f"manifest 'entry_signature' {sig_str!r} is malformed"
+    a = fn.args
+    if a.posonlyargs or a.vararg or a.kwonlyargs or a.kwarg:
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} may only use plain positional parameters",
+        )
+    names = [p.arg for p in a.args]
+    if len(names) != len(set(names)):
+        return (
+            None,
+            None,
+            f"manifest 'entry_signature' {sig_str!r} has duplicate parameters",
+        )
+    return src, fn, None
+
+
+def _validate_entry_signature_str(sig_str: Any) -> Optional[str]:
+    """Validate that an entry_signature string is well-formed for export.
+
+    Returns an error message string if invalid, or None when valid.
+    """
+    _, _, err = _parse_entry_signature_ast(sig_str)
+    return err
 
 
 # ---------------------------------------------------------------------------
@@ -114,15 +185,15 @@ def stage1_validate(inv: Invocation) -> dict:
     except json.JSONDecodeError as e:
         _halt(2, f"melleafy.json is not valid JSON: {e}")
 
+    if not isinstance(manifest, dict):
+        _halt(2, f"melleafy.json must be a JSON object, got {type(manifest).__name__}")
+
     # Accept manifest_version (preferred) or format_version (emitted by melleafy v4.3.x).
     # Normalize 2-part versions like "1.0" → "1.0.0" before parsing.
     raw_mv = manifest.get("manifest_version") or manifest.get("format_version", "0.0.0")
-    mv = raw_mv if raw_mv.count(".") >= 2 else raw_mv + ".0"
-    try:
-        if Version(mv) < MIN_MANIFEST_VERSION:
-            _halt(2, f"manifest_version {raw_mv} < required {MIN_MANIFEST_VERSION}")
-    except Exception:
-        _halt(2, f"manifest_version '{raw_mv}' is not a valid semver string")
+    mv_err = _validate_export_manifest_version(raw_mv)
+    if mv_err:
+        _halt(2, mv_err)
 
     if inv.target not in SUPPORTED_TARGETS:
         _halt(
@@ -154,16 +225,19 @@ def stage2_load(inv: Invocation, manifest: dict) -> LoadedContext:
     sig_str = manifest.get("entry_signature") or manifest.get(
         "run_pipeline_signature", ""
     )
-    if not sig_str:
-        _halt(2, "manifest missing 'entry_signature'")
+    sig_err = _validate_entry_signature_str(sig_str)
+    if sig_err:
+        _halt(2, sig_err)
 
     sig = _parse_entry_signature(sig_str)
 
     entry_module = "pipeline"
 
     package_name = manifest.get("package_name")
-    if not package_name:
+    if not isinstance(package_name, str) or not package_name.strip():
         _halt(2, "manifest missing 'package_name'")
+    if not package_name.isidentifier():
+        _halt(2, f"manifest 'package_name' {package_name!r} is not a valid Python identifier")
 
     # Locate the importable Python package.
     # If <skill_root>/<package_name>/ exists with __init__.py, use it.
@@ -219,36 +293,15 @@ def stage2_load(inv: Invocation, manifest: dict) -> LoadedContext:
     )
 
 
-def _split_params(params_str: str) -> list[str]:
-    """Split a parameter string on commas, respecting brackets.
-
-    'a: str, b: Dict[str, int], c: int = 0' → ['a: str', 'b: Dict[str, int]', 'c: int = 0']
-    A plain split(",") breaks on commas inside brackets (e.g. Dict[str, int]).
-    """
-    parts: list[str] = []
-    depth = 0
-    current: list[str] = []
-    for ch in params_str:
-        if ch in ("[", "(", "{"):
-            depth += 1
-            current.append(ch)
-        elif ch in ("]", ")", "}"):
-            depth -= 1
-            current.append(ch)
-        elif ch == "," and depth == 0:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-    if current:
-        parts.append("".join(current))
-    return parts
+def _ast_source(src: str, node: ast.AST) -> str:
+    """Return the exact source segment for ``node`` with ``ast.unparse`` fallback."""
+    return ast.get_source_segment(src, node) or ast.unparse(node)
 
 
 def _parse_entry_signature(sig_str: str) -> ParsedSignature:
     """Parse 'run_pipeline(a: str, b: int = 0) -> ReturnType' into ParsedSignature."""
-    m = re.match(r"^(\w+)\(([^)]*)\)\s*(?:->\s*(.+))?$", sig_str.strip())
-    if not m:
+    src, fn, err = _parse_entry_signature_ast(sig_str)
+    if err is not None or fn is None or src is None:
         return ParsedSignature(
             function_name="run_pipeline",
             params=[],
@@ -256,33 +309,24 @@ def _parse_entry_signature(sig_str: str) -> ParsedSignature:
             pattern="no_args",
         )
 
-    func_name = m.group(1)
-    params_str = m.group(2).strip()
-    return_type = (m.group(3) or "Any").strip()
+    func_name = fn.name
+    return_type = _ast_source(src, fn.returns).strip() if fn.returns is not None else "Any"
 
+    args = fn.args.args
+    n_required = len(args) - len(fn.args.defaults)
     params = []
-    if params_str:
-        for part in _split_params(params_str):
-            part = part.strip()
-            if not part:
-                continue
-            has_default = "=" in part
-            name_type = part.split("=")[0].strip()
-            if ":" in name_type:
-                name, ptype = name_type.split(":", 1)
-                name = name.strip()
-                ptype = ptype.strip()
-            else:
-                name = name_type
-                ptype = "Any"
-            params.append(
-                {
-                    "name": name,
-                    "type": ptype,
-                    "required": not has_default,
-                    "default": part.split("=", 1)[1].strip() if has_default else None,
-                }
-            )
+    for idx, arg in enumerate(args):
+        has_default = idx >= n_required
+        default_node = fn.args.defaults[idx - n_required] if has_default else None
+        ptype = _ast_source(src, arg.annotation).strip() if arg.annotation is not None else "Any"
+        params.append(
+            {
+                "name": arg.arg,
+                "type": ptype,
+                "required": not has_default,
+                "default": _ast_source(src, default_node).strip() if default_node is not None else None,
+            }
+        )
 
     # Determine pattern (Rule 3d-1)
     required = [p for p in params if p["required"]]
@@ -696,12 +740,16 @@ def run_export(inv: Invocation) -> EmitResult:
                 f"Cannot derive output path: melleafy.json not found under {inv.package_path}",
             )
         try:
-            pkg_name = json.loads((manifest_dir / "melleafy.json").read_text()).get(
-                "package_name", ""
+            raw_manifest = json.loads((manifest_dir / "melleafy.json").read_text())
+        except json.JSONDecodeError as e:
+            _halt(2, f"melleafy.json is not valid JSON: {e}")
+        if not isinstance(raw_manifest, dict):
+            _halt(
+                2,
+                f"melleafy.json must be a JSON object, got {type(raw_manifest).__name__}",
             )
-        except Exception:
-            pkg_name = ""
-        if not pkg_name:
+        pkg_name = raw_manifest.get("package_name", "")
+        if not isinstance(pkg_name, str) or not pkg_name.strip():
             _halt(
                 2,
                 "Cannot derive output path: manifest missing 'package_name'. Pass out_path explicitly.",
