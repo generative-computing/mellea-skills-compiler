@@ -34,49 +34,15 @@ class TestClassifyException:
             exc = type(name, (Exception,), {"__module__": "httpx"})("t")
             assert _classify_exception(exc) is None
 
-    def test_http_401_status_classified_as_skipped(self):
-        exc = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
-        reason = _classify_exception(exc)
-        assert reason is not None
-        assert "authentication failed" in reason
-
-    def test_http_403_via_response_status_code_classified_as_skipped(self):
+    def test_http_auth_errors_classified_as_failed(self):
+        for code in (401, 403):
+            exc = urllib.error.HTTPError("http://x", code, "err", {}, None)
+            assert _classify_exception(exc) is None
         exc = Exception("forbidden")
         exc.response = types.SimpleNamespace(status_code=403)
-        reason = _classify_exception(exc)
-        assert reason is not None
-        assert "authentication failed" in reason
-
-    def test_wrapped_401_found_via_cause(self):
-        inner = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
-        try:
-            try:
-                raise inner
-            except Exception as e:
-                raise RuntimeError("wrapped") from e
-        except RuntimeError as outer:
-            assert _classify_exception(outer) is not None
-
-    def test_unrelated_wrapper_code_does_not_hide_nested_401(self):
-        inner = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, None)
-        outer = RuntimeError("wrapped")
-        outer.code = 1  # e.g. an exit code, not an HTTP status
-        outer.__cause__ = inner
-        reason = _classify_exception(outer)
-        assert reason is not None
-        assert "authentication failed" in reason
-
-    def test_non_http_integers_are_not_auth(self):
-        for attr in ("code", "status", "status_code"):
-            exc = RuntimeError("x")
-            setattr(exc, attr, 403 if attr == "code" else 0)
-            assert _classify_exception(exc) is None
-        # `.code` is only trusted on urllib.error.HTTPError.
-        exc = RuntimeError("x")
-        exc.code = 403
         assert _classify_exception(exc) is None
 
-    def test_401_in_message_text_is_not_auth(self):
+    def test_401_in_message_text_is_not_skipped(self):
         assert _classify_exception(Exception("HTTP 401 Unauthorized")) is None
         assert _classify_exception(Exception("port 14030 refused 403 items")) is None
         assert _classify_exception(RuntimeError("authentication failed")) is None

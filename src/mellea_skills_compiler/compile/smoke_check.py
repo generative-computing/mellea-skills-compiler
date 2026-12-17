@@ -5,9 +5,9 @@ package and classifies the outcome into one of three verdicts:
 
   - `passed`  — fixture executed without exception.
   - `failed`  — fixture raised an exception that is not environmental,
-                including timeouts and HTTP errors other than 401/403.
+                including timeouts and all HTTP errors (4xx/5xx, 401/403 included).
                 Exit code 12 (distinct from lint failure exit code 11).
-  - `skipped` — environmental: backend unreachable, HTTP 401/403, declared
+  - `skipped` — environmental: backend unreachable, declared
                 dependency not installed, or an unimplemented dependency stub.
                 Exit code 0 with a warning, so CI without an LLM stays green.
 
@@ -23,7 +23,6 @@ import re
 import threading
 import time
 import traceback
-import urllib.error
 import warnings
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -153,31 +152,6 @@ class FixtureTimeoutError(Exception):
     """Raised when a fixture exceeds the wall-clock fixture timeout."""
 
 
-def _auth_status(exc: BaseException) -> Optional[int]:
-    """Return the first HTTP 401/403 status found on ``exc`` or its cause chain.
-
-    Statuses are read from ``response.status_code``, ``status_code`` and ``status``,
-    and from ``code`` only on ``urllib.error.HTTPError``; elsewhere ``code`` is
-    usually not an HTTP status.
-    """
-    seen = set()
-    cur: Optional[BaseException] = exc
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        candidates = [
-            getattr(getattr(cur, "response", None), "status_code", None),
-            getattr(cur, "status_code", None),
-            getattr(cur, "status", None),
-        ]
-        if isinstance(cur, urllib.error.HTTPError):
-            candidates.append(cur.code)
-        for candidate in candidates:
-            if candidate in (401, 403) and not isinstance(candidate, bool):
-                return candidate
-        cur = cur.__cause__ or cur.__context__
-    return None
-
-
 def _timed_out(result: SmokeFixtureResult) -> bool:
     """True if ``result`` failed with a ``FixtureTimeoutError``."""
     return result.verdict == "failed" and (result.failure_message or "").startswith(
@@ -219,9 +193,8 @@ def _classify_exception(
     Two classes of skip:
 
     1. Backend unreachable — stdlib socket/connection errors, httpx/requests
-       library variants (by class name to avoid hard imports), and HTTP
-       401/403 responses (matched on status code). Timeouts and all other
-       HTTP errors are failures.
+       library variants (by class name to avoid hard imports). Timeouts and
+       all HTTP errors, including 401/403, are failures.
     2. Declared dependency missing from the compile-process venv — a
        ``ModuleNotFoundError`` whose missing module corresponds to a dep
        declared in ``skill_dir/pyproject.toml``. The skill compiles fine;
@@ -267,14 +240,6 @@ def _classify_exception(
         ("requests", "urllib3", "httpx", "httpcore")
     ):
         return f"backend unreachable: {cls_module}.{cls_name}: {exc!r}"
-
-    # HTTP auth failure, matched on status code rather than message text.
-    status = _auth_status(exc)
-    if status is not None:
-        return (
-            f"backend unreachable: authentication failed "
-            f"(HTTP {status}; check API key or env vars): {exc!r}"
-        )
 
     # Unimplemented external-dependency stub. The compiler deliberately emits
     # ``NotImplementedError`` stubs for external side effects it cannot synthesise
