@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -43,6 +44,33 @@ def _make_compiled_skill(tmp_path: Path, *, with_scripts: bool = False) -> Path:
         scripts_dir.mkdir()
         (scripts_dir / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
     return skill_dir
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        'Answers "how do I" questions, e.g. "reset my password"',
+        r"Reads C:\new\xls files",
+        'Rewrites """docstrings""" of a module',
+    ],
+)
+def test_server_py_keeps_description(tmp_path: Path, description: str):
+    skill_dir = _make_compiled_skill(tmp_path)
+    manifest_path = skill_dir / "demo_skill_mellea" / "melleafy.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["entry_signature"] = "run_pipeline(query: str) -> str"
+    manifest["categories_resolved"] = {
+        "c1_identity": {"entries": [{"name": "demo_skill", "description": description}]}
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    run_export(
+        Invocation(package_path=skill_dir, target="mcp", out_path=out_dir, force=True)
+    )
+
+    tree = ast.parse((out_dir / "server.py").read_text(encoding="utf-8"))
+    (tool,) = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+    assert ast.get_docstring(tool) == description
 
 
 @pytest.mark.parametrize("has_policy_manifest", [False, True])

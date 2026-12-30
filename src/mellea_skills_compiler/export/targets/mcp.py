@@ -213,6 +213,8 @@ def _render_server_py(
     param_list = _render_param_list(sig)
     passthrough = _render_passthrough(sig)
     fn_def = "async def" if is_async else "def"
+    # The description is free text; escape what would end or change the docstring.
+    docstring = description.replace("\\", "\\\\").replace('"', '\\"')
 
     env_note = ""
     if declared_env_vars:
@@ -291,7 +293,7 @@ def _render_server_py(
         "\n"
         "@mcp.tool()\n"
         f"{fn_def} {tool_name}({param_list}) -> str:\n"
-        f'    """{description}"""\n'
+        f'    """{docstring}"""\n'
         f"{tool_body}\n"
         "\n"
         "\n"
