@@ -49,7 +49,14 @@ def _parse_entry_signature_ast(
     """
     if not isinstance(sig_str, str) or not sig_str.strip():
         return None, None, "manifest missing 'entry_signature'"
-    src = f"def {sig_str.strip()}: ..."
+
+    bare = sig_str.strip()
+    if bare.startswith("def "):
+        bare = bare[4:].lstrip()
+    if bare.endswith(":"):
+        bare = bare[:-1].rstrip()
+        
+    src = f"def {bare}: ..."
     try:
         (fn,) = ast.parse(src).body
     except (SyntaxError, ValueError) as exc:
