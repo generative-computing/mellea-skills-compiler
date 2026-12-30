@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from mellea_skills_compiler.compile.writers._literals import str_literal
+
 
 _HEADER = "from typing import Final"
 
@@ -33,9 +35,7 @@ def _literal(value: Any) -> str:
     also be valid, but recursion keeps nested multi-line strings legible.
     """
     if isinstance(value, str):
-        if "\n" in value and '"""' not in value:
-            return f'"""{value}"""'
-        return repr(value)
+        return str_literal(value)
     if isinstance(value, dict):
         if not value:
             return "{}"
@@ -53,11 +53,10 @@ def _value_repr(value: Any, py_type: str) -> str:
 
     Multi-line strings are triple-quoted for readability (PREFIX_TEXT etc.).
     Dict/list constants (py_type 'dict'/'list') are rendered as Python literals.
-    Falls back to repr() if the string itself contains triple-quote sequences.
+    Falls back to repr() when a triple-quoted literal would not evaluate back to the same string.
     """
-    if py_type == "str" and isinstance(value, str) and "\n" in value:
-        if '"""' not in value:
-            return f'"""{value}"""'
+    if py_type == "str" and isinstance(value, str):
+        return str_literal(value)
     return _literal(value)
 
 
