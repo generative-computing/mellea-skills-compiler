@@ -2127,6 +2127,11 @@ def _load_known_mellea_modules(package_dir: Path) -> Optional[Set[str]]:
     return {k for k in modules.keys() if isinstance(k, str)}
 
 
+def _is_mellea_module(name: str) -> bool:
+    """Return True if *name* is the `mellea` package itself or a submodule."""
+    return name == "mellea" or name.startswith("mellea.")
+
+
 def lint_import_soundness(package_dir: Path) -> LintResult:
     """Every `mellea.*` import path must exist in `mellea_api_ref.json:.modules`."""
     result = LintResult(lint_id="import-soundness", verdict="pass")
@@ -2156,8 +2161,10 @@ def lint_import_soundness(package_dir: Path) -> LintResult:
 
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
+                if node.level:
+                    continue
                 module = node.module or ""
-                if not module.startswith("mellea"):
+                if not _is_mellea_module(module):
                     continue
                 # Flag the deprecated ``genslot`` module explicitly (renamed
                 # to ``genstub`` in mellea 0.7). The shim still imports on
@@ -2209,7 +2216,7 @@ def lint_import_soundness(package_dir: Path) -> LintResult:
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     name = alias.name
-                    if not name.startswith("mellea"):
+                    if not _is_mellea_module(name):
                         continue
                     # Top-level `import mellea` reaches package re-exports
                     # (mellea.start_session, mellea.generative); grounding
