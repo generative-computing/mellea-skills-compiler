@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   automerge:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: write
       pull-requests: write # enable auto-merge on the PR
@@ -21,7 +21,7 @@ jobs:
 
       - name: Fetch Dependabot metadata
         id: meta
-        uses: dependabot/fetch-metadata@v2
+        uses: dependabot/fetch-metadata@21025c705c08248db411dc16f3619e6b5f9ea21a # v2.5.0
 
       # Major bumps are left for manual review. --auto makes GitHub merge only
       # once all required status checks (e.g. "Tests") have passed.
