@@ -73,6 +73,75 @@ def test_server_py_keeps_description(tmp_path: Path, description: str):
     assert ast.get_docstring(tool) == description
 
 
+@pytest.mark.parametrize(
+    "declared_env_vars",
+    [
+        ["API_KEY\nINJECTED = 1"],
+        ["API_KEY\rINJECTED = 1"],
+        ["API_KEY\r\nimport os; os.system('echo pwned')"],
+        [{"name": "API_KEY\nINJECTED = 1"}],
+        ["API_KEY\x00OTHER"],
+        ["API_KEY\u2028INJECTED = 1"],
+    ],
+)
+def test_server_py_declared_env_vars_cannot_inject_code(
+    tmp_path: Path, declared_env_vars: list
+):
+    """Regression test for #167: newlines or control chars in declared_env_vars
+    must stay inside the comment line and never inject code into server.py."""
+    skill_dir = _make_compiled_skill(tmp_path)
+    manifest_path = skill_dir / "demo_skill_mellea" / "melleafy.json"
+    base_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    base_manifest["entry_signature"] = "run_pipeline(query: str) -> str"
+
+    manifest_path.write_text(json.dumps(base_manifest), encoding="utf-8")
+    baseline_dir = tmp_path / "baseline"
+    run_export(
+        Invocation(
+            package_path=skill_dir, target="mcp", out_path=baseline_dir, force=True
+        )
+    )
+    baseline_src = (baseline_dir / "server.py").read_text(encoding="utf-8")
+    baseline_dump = ast.dump(ast.parse(baseline_src))
+
+    manifest = dict(base_manifest, declared_env_vars=declared_env_vars)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    run_export(
+        Invocation(package_path=skill_dir, target="mcp", out_path=out_dir, force=True)
+    )
+
+    server_src = (out_dir / "server.py").read_text(encoding="utf-8")
+    assert ast.dump(ast.parse(server_src)) == baseline_dump
+    assert len(server_src.splitlines()) == len(baseline_src.splitlines()) + 2
+    comment_lines = [
+        line
+        for line in server_src.splitlines()
+        if line.startswith("# Required environment variables:")
+    ]
+    assert len(comment_lines) == 1
+
+
+def test_server_py_keeps_normal_declared_env_vars_comment(tmp_path: Path):
+    skill_dir = _make_compiled_skill(tmp_path)
+    manifest_path = skill_dir / "demo_skill_mellea" / "melleafy.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["entry_signature"] = "run_pipeline(query: str) -> str"
+    manifest["declared_env_vars"] = ["OPENAI_API_KEY", {"name": "ANTHROPIC_API_KEY"}]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    run_export(
+        Invocation(package_path=skill_dir, target="mcp", out_path=out_dir, force=True)
+    )
+
+    server_src = (out_dir / "server.py").read_text(encoding="utf-8")
+    assert (
+        "\n# Required environment variables: OPENAI_API_KEY, ANTHROPIC_API_KEY\n"
+        in server_src
+    )
+
+
 @pytest.mark.parametrize("has_policy_manifest", [False, True])
 def test_pyproject_toml_packages_server_module(has_policy_manifest: bool):
     rendered = _render_pyproject_toml(
