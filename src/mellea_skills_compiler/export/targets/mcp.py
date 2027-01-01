@@ -197,6 +197,22 @@ def _map_type(t: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _env_var_name(entry: object) -> str:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        return str(entry.get("name", entry))
+    return str(entry)
+
+
+def _sanitize_comment_text(value: str) -> str:
+    """Escape line breaks and control characters so text stays on one Python comment line."""
+    return "".join(
+        ch if ch.isprintable() and ch not in "\r\n\u2028\u2029\x85" else repr(ch)[1:-1]
+        for ch in value
+    )
+
+
 def _render_server_py(
     *,
     package_name: str,
@@ -219,8 +235,7 @@ def _render_server_py(
     env_note = ""
     if declared_env_vars:
         var_names = [
-            v if isinstance(v, str) else v.get("name", str(v))
-            for v in declared_env_vars
+            _sanitize_comment_text(_env_var_name(v)) for v in declared_env_vars
         ]
         env_note = "\n# Required environment variables: " + ", ".join(var_names) + "\n"
 
@@ -322,7 +337,7 @@ def _render_mcp_json(
 
     env_vars: dict = {}
     for v in declared_env_vars:
-        var_name = v if isinstance(v, str) else v.get("name", str(v))
+        var_name = _env_var_name(v)
         env_vars[var_name] = ""
 
     streaming_comment = ""
@@ -427,10 +442,7 @@ def _render_readme(
 
     env_section = ""
     if declared_env_vars:
-        var_names = [
-            v if isinstance(v, str) else v.get("name", str(v))
-            for v in declared_env_vars
-        ]
+        var_names = [_env_var_name(v) for v in declared_env_vars]
         lines = "\n".join(f"export {v}=<value>" for v in var_names)
         env_section = (
             "\n## Environment variables\n\n"
